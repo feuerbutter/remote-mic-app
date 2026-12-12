@@ -15,7 +15,10 @@ private struct WatchRemoteView: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var crownFocused: Bool
     @StateObject private var scrolling = ScrollDelivery()
-    @StateObject private var voice = LiveDictation()
+    @StateObject private var voice = LiveDictation {
+        WatchRelay.shared.progress.waitingFor == .mac
+            ? ControlFailure.unreachable.message : "Open SayAll Control on iPhone."
+    }
     @ObservedObject private var relay = WatchRelay.shared
     @State private var crownOffset = 0.0
     @State private var busy = false
@@ -24,27 +27,17 @@ private struct WatchRemoteView: View {
     @State private var appChoices: [RemoteAppSelection] = []
 
     var body: some View {
-        GeometryReader { display in
-            VStack(spacing: 5) {
-                remotePad(width: display.size.width - 12, rowHeight: rowHeight(for: display.size.height))
-                if busy || voice.phase == .starting { ProgressView().controlSize(.mini) }
-                if let message = status {
-                    HStack(spacing: 3) {
-                        Text(message).lineLimit(2)
-                        if voice.listening {
-                            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                                Text(verbatim: "\(voice.recordedSeconds)s").monospacedDigit()
-                            }
-                        }
-                    }
-                    .font(.caption2).foregroundStyle(.secondary).minimumScaleFactor(0.75)
-                }
+        Group {
+            if voice.phase == .finishing {
+                WatchFinishView(capturedFrames: voice.recordedFrames, progress: relay.progress,
+                                canCancel: relay.canCancel) { confirmingCancel = true }
+            } else {
+                controls
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .ignoresSafeArea(.container, edges: .horizontal)
+        .onChange(of: voice.phase) { _, phase in
+            if phase != .finishing { confirmingCancel = false }
+        }
         .confirmationDialog("Cancel dictation", isPresented: $confirmingCancel) {
             Button("Cancel dictation", role: .destructive) {
                 guard voice.phase == .finishing else { return }
@@ -77,9 +70,32 @@ private struct WatchRemoteView: View {
         }
     }
 
+    private var controls: some View {
+        GeometryReader { display in
+            VStack(spacing: 5) {
+                remotePad(width: display.size.width - 12, rowHeight: rowHeight(for: display.size.height))
+                if busy || voice.phase == .starting { ProgressView().controlSize(.mini) }
+                if let message = status {
+                    HStack(spacing: 3) {
+                        Text(message).lineLimit(2)
+                        if voice.listening {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                Text(verbatim: "\(voice.recordedSeconds)s").monospacedDigit()
+                            }
+                        }
+                    }
+                    .font(.caption2).foregroundStyle(.secondary).minimumScaleFactor(0.75)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .ignoresSafeArea(.container, edges: .horizontal)
+    }
+
     private var status: LocalizedStringKey? {
         if voice.listening { return "Recording on Watch" }
-        if voice.phase == .finishing { return "Finishing on Mac…" }
         return voice.message ?? message
     }
 
@@ -102,21 +118,15 @@ private struct WatchRemoteView: View {
                     key(.previousPage, height: rowHeight)
                     key(.nextPage, height: rowHeight)
                     key(.newLine, height: rowHeight)
-                    if voice.phase == .finishing && relay.canCancel {
-                        RemoteKey(title: "Cancel dictation", symbol: "xmark", height: rowHeight) {
-                            confirmingCancel = true
-                        }
-                    } else {
-                        RemoteKey(
-                            title: voice.listening ? "Stop dictation" : "Start Mac dictation",
-                            symbol: voice.listening ? "stop.fill" : "mic.fill",
-                            height: rowHeight, prominent: voice.listening
-                        ) {
-                            message = nil
-                            voice.toggle(using: WatchRelay.shared.send)
-                        }
-                        .disabled(voice.isActive && !voice.listening)
+                    RemoteKey(
+                        title: voice.listening ? "Stop dictation" : "Start Mac dictation",
+                        symbol: voice.listening ? "stop.fill" : "mic.fill",
+                        height: rowHeight, prominent: voice.listening
+                    ) {
+                        message = nil
+                        voice.toggle(using: WatchRelay.shared.send)
                     }
+                    .disabled(voice.isActive && !voice.listening)
                     RemoteKey(title: "Enter", symbol: "checkmark", height: rowHeight, prominent: true) {
                         send(.action(.enter))
                     }
@@ -182,9 +192,83 @@ private struct WatchRemoteView: View {
     }
 }
 
+// Navigation and scrolling are already inactive while finishing. Use that
+// space for legible counters and keep cancellation available on small Watches.
+private struct WatchFinishView: View {
+    @Environment(\.locale) private var locale
+    let capturedFrames: Int
+    @ObservedObject var progress: WatchVoiceProgress
+    let canCancel: Bool
+    let cancel: () -> Void
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content(compact: false).fixedSize(horizontal: false, vertical: true)
+            content(compact: true).fixedSize(horizontal: false, vertical: true)
+            ScrollView { content(compact: true) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func content(compact: Bool) -> some View {
+        VStack(spacing: compact ? 3 : 6) {
+            VStack(spacing: compact ? 1 : 3) {
+                duration("Captured", frames: capturedFrames)
+                duration("Mac received", frames: progress.acknowledgedFrames)
+                if !compact, let frames = progress.acknowledgedFrames, capturedFrames > 0 {
+                    ProgressView(value: Double(frames), total: Double(capturedFrames))
+                        .progressViewStyle(.linear)
+                        .accessibilityHidden(true)
+                }
+            }
+            Text(status)
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if canCancel {
+                Button(role: .destructive, action: cancel) {
+                    Label("Cancel", systemImage: "xmark")
+                }
+                .controlSize(.small)
+                .accessibilityLabel("Cancel dictation")
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func duration(_ label: LocalizedStringKey, frames: Int?) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+            Spacer(minLength: 0)
+            if let frames {
+                let seconds = (Double(frames) / MacVoiceAudio.sampleRate)
+                    .formatted(.number.precision(.fractionLength(1)).locale(locale))
+                Text("\(seconds) s")
+                    .monospacedDigit()
+                    .fontWeight(.medium)
+                    .fixedSize()
+            } else {
+                Text(verbatim: "—").accessibilityLabel("Unavailable")
+            }
+        }
+        .font(.footnote)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var status: LocalizedStringKey {
+        switch progress.stage(capturedFrames: capturedFrames) {
+        case .sending: return "Sending audio…"
+        case .finishing: return progress.acknowledgedFrames == nil ? "Finishing…" : "Finishing on Mac…"
+        case .reopenPhone: return "Open SayAll Control on iPhone."
+        case .checkMac: return "Check the Mac connection."
+        }
+    }
+}
+
 private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchRelay()
     private let log = Logger(subsystem: "com.sayall.companion-control", category: "watch")
+    @MainActor private(set) var progress = WatchVoiceProgress()
     @MainActor private var numberedSession: UUID?
     @MainActor private var nextIndex = 0
     @MainActor private var recoveryDeadline: ContinuousClock.Instant?
@@ -232,7 +316,15 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
         if case .end = payload, deadline != nil {
             deadline = .now.advanced(by: .seconds(WatchVoiceTiming.drainSeconds))
         }
-        let reply = await delivery.transmit(retryUntil: deadline, send: transmit)
+        let progress = self.progress
+        let reply = await delivery.transmit(retryUntil: deadline, onWaiting: { reason in
+            progress.waitingFor = reason
+        }, send: transmit)
+        if !Task.isCancelled { progress.received(reply, for: delivery) }
+        if case .end(_, let report) = payload {
+            let frames = progress.acknowledgedFrames ?? -1
+            log.notice("watch stop packet=\(delivery.index) captured_frames=\(report.pcmFrames ?? -1) acknowledged_frames=\(frames) accepted=\(reply == .accepted) text_insertion=unknown")
+        }
         if !Task.isCancelled && pendingSession == delivery.session {
             if reply != .accepted { cancelPending() }
             else if case .end = payload { pendingSession = nil }
@@ -256,7 +348,10 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             return await deliver(.end(id, report))
         default:
             let start = command == .startMacVoice
-            if start, let old = pendingSession { await release(old) }
+            if start {
+                progress = WatchVoiceProgress()
+                if let old = pendingSession { await release(old) }
+            }
             let request = ControlRequest(command, voiceSource: start ? .watch : nil, bufferedWatch: start,
                                          sequencedWatch: start)
             guard let bytes = try? JSONEncoder().encode(request),
@@ -272,6 +367,7 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             recoveryDeadline = nil
             if let ready = try? JSONDecoder().decode(WatchVoiceReady.self, from: reply) {
                 nextIndex = 0
+                progress = WatchVoiceProgress(ready)
                 numberedSession = ready.session
                 pendingSession = ready.sequenced == true ? ready.session : nil
                 if ready.buffered == true {

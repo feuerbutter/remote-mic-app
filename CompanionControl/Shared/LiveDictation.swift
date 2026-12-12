@@ -8,13 +8,19 @@ final class LiveDictation: ObservableObject {
 
     @Published private(set) var phase = Phase.idle
     @Published private(set) var message: LocalizedStringKey?
+    private let noReplyMessage: () -> LocalizedStringKey
     private var microphone: LiveMicrophone?
     private var cancelReason: VoiceEndReason?
     private var recordingTask: Task<Void, Never>?
 
+    init(noReplyMessage: @escaping () -> LocalizedStringKey = { ControlFailure.unreachable.message }) {
+        self.noReplyMessage = noReplyMessage
+    }
+
     var isActive: Bool { phase != .idle }
     var listening: Bool { phase == .listening }
-    var recordedSeconds: Int { (microphone?.packets.recordedFrames ?? 0) / Int(MacVoiceAudio.sampleRate) }
+    var recordedFrames: Int { microphone?.packets.recordedFrames ?? 0 }
+    var recordedSeconds: Int { recordedFrames / Int(MacVoiceAudio.sampleRate) }
 
     func toggle(using send: @escaping (ControlCommand) async -> ControlReply?) {
         if listening {
@@ -107,14 +113,8 @@ final class LiveDictation: ObservableObject {
     }
 
     private func showFailure(_ reply: ControlReply?) {
-        #if os(watchOS)
-        if reply == nil {
-            message = "Open SayAll Control on your paired iPhone and try again."
-            return
-        }
-        #endif
         if case .failure(let failure) = reply { message = failure.message }
-        else { message = (reply == nil ? ControlFailure.unreachable : .invalidRequest).message }
+        else { message = reply == nil ? noReplyMessage() : ControlFailure.invalidRequest.message }
     }
 }
 

@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Compression
 import Foundation
 import OSLog
@@ -132,6 +133,7 @@ struct WatchVoiceBatch: Codable, Equatable, Sendable {
     static let maximumWire = maximumPCM + 512
     let session: UUID
     private let byteCount: Int
+    var frameCount: Int { byteCount / MemoryLayout<Int16>.size }
     private let payload: Data
 
     init?(session: UUID, pcm: Data) {
@@ -197,6 +199,44 @@ enum WatchVoiceTiming {
     }
 }
 
+// Count only whole batches acknowledged by the Mac. An older iPhone can
+// number deliveries itself without negotiating Mac sequence acknowledgements.
+@MainActor
+final class WatchVoiceProgress: ObservableObject {
+    enum Wait { case phone, mac }
+    enum Stage { case sending, finishing, reopenPhone, checkMac }
+
+    private let session: UUID?
+    private var nextAudio = 0
+    @Published private(set) var acknowledgedFrames: Int?
+    @Published var waitingFor: Wait?
+
+    init(_ ready: WatchVoiceReady? = nil) {
+        session = ready?.session
+        acknowledgedFrames = ready?.sequenced == true ? 0 : nil
+    }
+
+    func received(_ reply: ControlReply?, for packet: WatchVoiceDelivery) {
+        // On exhaustion keep the last wait reason for the terminal message.
+        guard let reply, packet.session == session else { return }
+        if waitingFor != nil { waitingFor = nil }
+        guard reply == .accepted, packet.sequenced == true, packet.index == nextAudio,
+              case .audio(let batch) = packet.payload else { return }
+        acknowledgedFrames? += batch.frameCount
+        nextAudio += 1
+    }
+
+    func stage(capturedFrames: Int) -> Stage {
+        switch waitingFor {
+        case .phone: return .reopenPhone
+        case .mac: return .checkMac
+        case nil:
+            if let acknowledgedFrames, acknowledgedFrames < capturedFrames { return .sending }
+            return .finishing
+        }
+    }
+}
+
 struct WatchVoiceDelivery: Codable, Equatable, Sendable {
     enum Payload: Codable, Equatable, Sendable {
         case audio(WatchVoiceBatch)
@@ -222,17 +262,24 @@ struct WatchVoiceDelivery: Codable, Equatable, Sendable {
         return wire
     }
 
+    private enum Event {
+        case retry
+        case response(ControlReply?)
+    }
+
     // Only audio and its terminal report use this path. The same bytes are
     // retried, never a second start, shortcut, text insertion or button press.
     func transmit(
         interval: Duration = .seconds(2),
         retryUntil: ContinuousClock.Instant? = nil,
-        onWaiting: @escaping @Sendable () -> Void = {},
+        onWaiting: @escaping @MainActor @Sendable (WatchVoiceProgress.Wait) -> Void = { _ in },
         send: @escaping (Data, @escaping (Data?) -> Void) -> Void
     ) async -> ControlReply? {
         guard let wire = try? encoded() else { return .failure(.invalidRequest) }
         let log = Logger(subsystem: "com.sayall.companion-control", category: "watch")
-        let (replies, sink) = AsyncStream<ControlReply>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        // Serialize wait signals with replies. Never evict an acknowledgement
+        // because a retry or an earlier attempt's error is already queued.
+        let (events, sink) = AsyncStream<Event>.makeStream()
         let attempts = Task {
             defer { sink.finish() }
             var attempt = 0
@@ -240,22 +287,41 @@ struct WatchVoiceDelivery: Codable, Equatable, Sendable {
                 guard !Task.isCancelled else { return }
                 attempt += 1
                 if attempt == 2 {
-                    onWaiting()
+                    sink.yield(.retry)
                     log.notice("watch relay retry packet=\(index) attempt=\(attempt)")
                 }
                 send(wire) { bytes in
-                    guard let bytes else { return }
-                    let reply = (try? JSONDecoder().decode(ControlReply.self, from: bytes)) ?? .failure(.invalidRequest)
-                    // The Mac itself acknowledges these sequence numbers, including
-                    // Stop. If its reply is lost, resending cannot repeat playback.
-                    if sequenced == true && reply == .failure(.unreachable) { return }
-                    sink.yield(reply)
+                    let reply = bytes.map {
+                        (try? JSONDecoder().decode(ControlReply.self, from: $0)) ?? .failure(.invalidRequest)
+                    }
+                    sink.yield(.response(reply))
                 }
                 do { try await Task.sleep(for: interval) } catch { return }
             }
         }
         defer { attempts.cancel(); sink.finish() }
-        for await reply in replies { return reply }
+        var waiting: WatchVoiceProgress.Wait?
+        for await event in events {
+            let reason: WatchVoiceProgress.Wait
+            switch event {
+            case .retry:
+                // Stop can wait for the whole recording to play on the Mac.
+                // Only a failed Watch Connectivity send implicates the phone then.
+                guard waiting == nil, case .audio = payload else { continue }
+                reason = .phone
+            case .response(nil):
+                reason = .phone
+            case .response(.failure(.unreachable)) where sequenced == true:
+                // The phone answered. Retry the same Mac sequence as before.
+                reason = .mac
+            case .response(let reply):
+                return reply
+            }
+            if waiting != reason {
+                waiting = reason
+                await onWaiting(reason)
+            }
+        }
         log.error("watch relay no_reply packet=\(index)")
         return nil
     }

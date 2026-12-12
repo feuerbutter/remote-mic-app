@@ -210,6 +210,117 @@ final class VoiceAudioTests: XCTestCase {
         XCTAssertEqual(received, pcm)
     }
 
+    @MainActor
+    func testWatchProgressWaitsForMacAndCountsUncompressedSamplesOnce() async throws {
+        let id = UUID()
+        let ready = WatchVoiceReady(session: id, buffered: true, sequenced: true)
+        let progress = WatchVoiceProgress(ready)
+        let pcm = Data(repeating: 1, count: WatchVoiceBatch.maximumPCM)
+        let batch = try XCTUnwrap(WatchVoiceBatch(session: id, pcm: pcm))
+        let packet = WatchVoiceDelivery(index: 0, payload: .audio(batch), sequenced: true)
+        let captured = 24_001
+        var attempts = 0
+        var waits = [WatchVoiceProgress.Stage]()
+        let accepted = try JSONEncoder().encode(ControlReply.accepted)
+        let reply = await packet.transmit(interval: .milliseconds(20), onWaiting: { reason in
+            progress.waitingFor = reason
+            XCTAssertEqual(progress.acknowledgedFrames, 0)
+            waits.append(progress.stage(capturedFrames: captured))
+        }) { _, respond in
+            attempts += 1
+            if attempts == 2 { respond(accepted); respond(accepted) }
+        }
+        XCTAssertEqual(reply, .accepted)
+        XCTAssertEqual(waits, [.reopenPhone])
+        progress.received(reply, for: packet)
+        progress.received(reply, for: packet)
+        XCTAssertEqual(progress.acknowledgedFrames, 24_000)
+        // The last sample is still in transit even if both times round to 1.5 s.
+        XCTAssertEqual(progress.stage(capturedFrames: captured), .sending)
+        let tail = try XCTUnwrap(WatchVoiceBatch(session: id, pcm: Data([1, 0])))
+        progress.received(.accepted, for: .init(index: 1, payload: .audio(tail), sequenced: true))
+        XCTAssertEqual(progress.acknowledgedFrames, captured)
+        XCTAssertEqual(progress.stage(capturedFrames: captured), .finishing)
+
+        let report = VoiceCaptureReport(build: 0, port: .builtIn, rate: 48_000, inputFrames: 72_003,
+                                        inputPeak: 1, pcmPeak: 1, reason: .finished, pcmFrames: captured)
+        let end = WatchVoiceDelivery(index: 2, payload: .end(id, report), sequenced: true)
+        var stops = 0
+        let stopped = await end.transmit(interval: .milliseconds(20), onWaiting: { _ in
+            XCTFail("A slow playback drain is not a failed iPhone relay")
+        }) { _, respond in
+            stops += 1
+            if stops == 2 { respond(accepted) }
+        }
+        XCTAssertEqual(stopped, .accepted)
+        progress.received(stopped, for: end)
+        XCTAssertEqual(progress.acknowledgedFrames, captured)
+
+        // A Watch Connectivity error during Stop, unlike a playback delay,
+        // should show the recovery hint without starting another recording.
+        var failures = [WatchVoiceProgress.Wait]()
+        let missing = await end.transmit(interval: .milliseconds(10), onWaiting: {
+            failures.append($0)
+        }) { _, respond in respond(nil) }
+        XCTAssertNil(missing)
+        XCTAssertEqual(failures, [.phone])
+
+        let next = WatchVoiceProgress(.init(session: UUID(), buffered: true, sequenced: true))
+        next.received(reply, for: packet)
+        XCTAssertEqual(next.acknowledgedFrames, 0)
+        let legacy = WatchVoiceProgress(.init(session: id, buffered: true))
+        legacy.received(.accepted, for: .init(index: 0, payload: .audio(batch)))
+        XCTAssertNil(legacy.acknowledgedFrames)
+        XCTAssertNil(WatchVoiceProgress().acknowledgedFrames)
+    }
+
+    @MainActor
+    func testWatchFocusInterruptionDoesNotCreditAPartiallyAcceptedBatch() async throws {
+        let id = UUID()
+        let inbox = WatchVoiceInbox()
+        await inbox.begin(id)
+        let progress = WatchVoiceProgress(.init(session: id, buffered: true, sequenced: true))
+        var pcm = Data(repeating: 1, count: MacVoiceAudio.packetBytes)
+        pcm.append(contentsOf: [2, 0])
+        let batch = try XCTUnwrap(WatchVoiceBatch(session: id, pcm: pcm))
+        let packet = WatchVoiceDelivery(index: 0, payload: .audio(batch), sequenced: true)
+        let result = await inbox.receive(packet) { command in
+            guard case .macVoiceAudio(_, let bytes) = command else { return .failure(.invalidRequest) }
+            // Simulate the host losing focus between two playback buffers.
+            return bytes.first == 1 ? .accepted : .failure(.macVoiceInterrupted)
+        }
+        XCTAssertEqual(result, .failure(.macVoiceInterrupted))
+        let failure = try JSONEncoder().encode(result)
+        let reply = await packet.transmit(interval: .milliseconds(20), onWaiting: { _ in
+            XCTFail("The Mac explicitly rejected this packet")
+        }) { _, respond in respond(failure) }
+        progress.received(reply, for: packet)
+        XCTAssertEqual(reply, .failure(.macVoiceInterrupted))
+        XCTAssertEqual(progress.acknowledgedFrames, 0)
+        XCTAssertNil(progress.waitingFor)
+    }
+
+    @MainActor
+    func testMacUnavailableAndWatchRelayFailureGiveDistinctHints() async throws {
+        let id = UUID()
+        let batch = try XCTUnwrap(WatchVoiceBatch(session: id, pcm: Data([1, 0])))
+        let packet = WatchVoiceDelivery(index: 0, payload: .audio(batch), sequenced: true)
+        let unavailable = try JSONEncoder().encode(ControlReply.failure(.unreachable))
+        for phoneAnswers in [false, true] {
+            let progress = WatchVoiceProgress(.init(session: id, buffered: true, sequenced: true))
+            var waits = [WatchVoiceProgress.Stage]()
+            let reply = await packet.transmit(interval: .milliseconds(10), onWaiting: { reason in
+                progress.waitingFor = reason
+                waits.append(progress.stage(capturedFrames: 1))
+            }) { _, respond in respond(phoneAnswers ? unavailable : nil) }
+            XCTAssertEqual(waits, phoneAnswers ? [.checkMac] : [.reopenPhone])
+            XCTAssertNil(reply)
+            progress.received(reply, for: packet)
+            XCTAssertEqual(progress.waitingFor, phoneAnswers ? .mac : .phone)
+            XCTAssertEqual(progress.acknowledgedFrames, 0)
+        }
+    }
+
     func testWatchStopsRetryingOnExplicitFailureOrExhaustion() async throws {
         let batch = try XCTUnwrap(WatchVoiceBatch(session: UUID(), pcm: Data([1, 0])))
         let delivery = WatchVoiceDelivery(index: 0, payload: .audio(batch))

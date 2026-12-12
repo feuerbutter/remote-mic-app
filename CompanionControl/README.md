@@ -47,7 +47,15 @@ With the iPhone app in front, the phone discovers the saved Mac over Bonjour and
 
 ## Dictation
 
-For wrist-down dictation, build the Mac host from this branch and use **build 13 or later on both mobile devices**. Open the iPhone app once after installing. Start on the Watch and wait for the stop button. You can lower your wrist. Raise it and tap Stop before 90 seconds. Keep the same Mac app focused until the draft appears. The counter beside **Recording on Watch** measures microphone audio captured on the Watch. The Mac waveform may pause when the phone is unavailable. Stop ends microphone capture immediately. **Finishing on Mac…** means that delivery or playback is still pending. To abandon a stalled transfer, tap the **×** and confirm. This discards the pending dictation. Cancellation needs a connection to reach the Mac. If the link was paused, finishing can take about as long as the buffered speech.
+For wrist-down dictation, build the Mac host from this branch and use **build 13 or later on both mobile devices**. Open the iPhone app once after installing. Start on the Watch and wait for the stop button. You can lower your wrist. Raise it and tap Stop before 90 seconds. Keep the same Mac app focused until the draft appears. The counter beside **Recording on Watch** measures microphone audio captured on the Watch. The Mac waveform may pause when the phone is unavailable. Stop ends microphone capture immediately.
+
+### After you tap Stop on the Watch
+
+**Captured** shows how many seconds the Watch recorded. **Mac received** counts only audio batches acknowledged by the Mac. Both use the same 16 kHz audio and display tenths of a second. If you captured 32.0 s and the Mac received 24.5 s, 7.5 s still await confirmation. An older connection without Mac acknowledgements shows a dash instead of a count.
+
+While the Watch says **Sending audio…**, it is still waiting for one or more batches. A small tail can be pending even when the rounded times match. **Finishing on Mac…** means all the audio is acknowledged and the Watch is waiting for the Mac to finish. Playback can take as long as the buffered speech. **Keep the original Mac app in front and check its draft.** Only the dictation app can show whether the words appeared.
+
+If the iPhone stops responding, open **SayAll Control on iPhone** and leave the Watch transfer running. A Mac connection warning means the phone answered but could not reach the Mac. Check the Mac listener and network. To abandon the pending dictation, tap **Cancel** and confirm. Cancellation needs a connection to reach the Mac.
 
 Only the active session can use its in-memory audio. The Mac acknowledges the numbered batches and Stop. A retry after a lost phone or Mac reply reuses that acknowledgement. The host checks the number of captured samples before it submits a completed Watch recording. No recordings are written to disk. iOS grants limited background time and watchOS can suspend live messages. The relay can reopen the authenticated Mac connection after a gap. A prolonged interruption, loss of the target or a microphone interruption still ends the session. If the Watch asks for the phone, reopen SayAll Control on the iPhone. For a Mac error check the listener and local network. Mixed builds fall back to shorter retries or the original single attempt.
 

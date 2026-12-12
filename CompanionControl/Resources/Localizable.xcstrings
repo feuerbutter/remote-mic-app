@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ s": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 秒"
+          }
+        }
+      }
+    },
     "Accessibility access needed": {
       "localizations": {
         "zh-Hans": {
@@ -81,12 +91,32 @@
         }
       }
     },
+    "Captured": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已录制"
+          }
+        }
+      }
+    },
     "Check connection": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "检查连接"
+          }
+        }
+      }
+    },
+    "Check the Mac connection.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查 Mac 连接。"
           }
         }
       }
@@ -351,6 +381,16 @@
         }
       }
     },
+    "Mac received": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 已接收"
+          }
+        }
+      }
+    },
     "Mac responded": {
       "localizations": {
         "zh-Hans": {
@@ -467,6 +507,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "此语言暂不支持设备端语音识别。"
+          }
+        }
+      }
+    },
+    "Open SayAll Control on iPhone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 iPhone 上打开 SayAll Control。"
           }
         }
       }
@@ -691,6 +741,16 @@
         }
       }
     },
+    "Finishing…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在完成…"
+          }
+        }
+      }
+    },
     "Finishing on Mac…": {
       "localizations": {
         "zh-Hans": {
@@ -777,6 +837,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示配对码"
+          }
+        }
+      }
+    },
+    "Sending audio…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在发送音频…"
           }
         }
       }
@@ -1007,6 +1077,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "向上"
+          }
+        }
+      }
+    },
+    "Unavailable": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不可用"
           }
         }
       }
