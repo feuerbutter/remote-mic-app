@@ -15,6 +15,20 @@ The iPhone and Watch targets share the microphone artwork in the companion asset
 
 Minimum versions are macOS 14, iOS 17 and watchOS 10. For closed-lid use, keep the Mac awake in an active desktop session, such as clamshell mode with an external display.
 
+## Menu bar status
+
+Look at the small badge on the Mac’s SayAll icon. Hover over it or use VoiceOver for the reason.
+
+| Badge | Meaning |
+| --- | --- |
+| Green ✓ | An iPhone or Watch has reached the Mac recently and the Mac is ready for dictation. The check also appears during a voice session. |
+| Yellow − | Only the remote is connected, or a companion has reached the Mac but dictation needs attention. Check Accessibility, the sound input, the selected dictation app or an existing audio session. |
+| Red × | No device is connected, the listener failed, or you stopped Phone & Watch Remote. Holding Power shows red even if Bluetooth stays connected. Tap Power to start again. |
+
+SayAll Control **build 14** checks in about every 10 seconds while open on the iPhone or active on the Watch. The Watch uses the iPhone relay. These checks send no audio or button presses. After about 25 seconds without contact, the Mac drops the idle green check. Older clients refresh it only on discovery or use. A saved pairing alone cannot turn it green.
+
+Green indicates Mac readiness. It cannot confirm microphone permission on the mobile device, reachability of both devices at once, or whether a particular editor will accept text. The existing yellow and red time warnings on the whole icon take priority during long Xiaomi recordings.
+
 ## Xiaomi Power button
 
 The local combined build provides **Start Phone & Watch** and **Stop Phone & Watch** in the system and media action group. Assign them to Power single click and long press respectively for the intended remote. The two actions do not repeat. Existing double-click actions and gesture timings remain configurable.

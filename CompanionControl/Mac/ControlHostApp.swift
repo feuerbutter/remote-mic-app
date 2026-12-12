@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import CoreImage.CIFilterBuiltins
 import OSLog
 import SwiftUI
@@ -28,6 +29,11 @@ struct ControlHostApp: App {
 public final class CompanionRemoteWindow {
     private let host: ControlHost
     private var window: NSWindow?
+
+    public var status: CompanionStatus { host.status }
+    public var statusPublisher: AnyPublisher<CompanionStatus, Never> {
+        host.$status.eraseToAnyPublisher()
+    }
 
     public init(syntheticEventMarker: Int64, setPowerInput: @escaping (Bool) -> Bool,
                 canStartDictation: @escaping () -> Bool = { true },
@@ -101,7 +107,7 @@ private struct CompanionRemoteView: View {
                 }
                 Button("Try again", action: host.start).buttonStyle(.borderedProminent)
             case .ready:
-                if host.receivedRequest {
+                if host.status != .waiting {
                     Label("Paired device reached this Mac", systemImage: "checkmark.circle")
                 } else {
                     Label("Ready for iPhone and Watch", systemImage: "dot.radiowaves.left.and.right")

@@ -62,7 +62,8 @@ final class NativeDictation {
     private let workspace = NSWorkspace.shared
     private let syntheticEventMarker: Int64?
     private let logger = Logger(subsystem: "com.sayall.companion-control", category: "voice")
-    private let onDictationActivityChanged: (Bool) -> Void
+    var onDictationActivityChanged: (Bool) -> Void = { _ in }
+    var isActive: Bool { session != nil }
     private var session: Session? {
         didSet {
             if (oldValue != nil) != (session != nil) {
@@ -73,9 +74,18 @@ final class NativeDictation {
     private var watchdog: Task<Void, Never>?
     private var dismissTask: Task<Void, Never>?
 
-    init(syntheticEventMarker: Int64?, onDictationActivityChanged: @escaping (Bool) -> Void = { _ in }) {
+    init(syntheticEventMarker: Int64?) {
         self.syntheticEventMarker = syntheticEventMarker
-        self.onDictationActivityChanged = onDictationActivityChanged
+    }
+
+    /// Observe local prerequisites only. Don't open the microphone, scan
+    /// another app's controls or send a shortcut to test a destination.
+    func readiness(mode: DictationMode, canStart: () -> Bool) -> CompanionStatus {
+        guard AXIsProcessTrusted() else { return .needsAccessibility }
+        guard VoicePlayback.defaultVirtualInput() != nil else { return .needsInput }
+        guard let front = workspace.frontmostApplication, front.bundleIdentifier != "com.apple.loginwindow",
+              mode == .automatic || route(for: mode, front: front) != nil else { return .needsApp }
+        return canStart() ? .ready : .busy
     }
 
     func start(source: VoiceSource?, mode: DictationMode, bufferedWatch: Bool = false) async -> ControlReply {

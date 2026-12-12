@@ -20,18 +20,15 @@ final class MacActions {
     }
 
     private let workspace = NSWorkspace.shared
-    private let nativeDictation: NativeDictation
+    let nativeDictation: NativeDictation
     private var target: DictationTarget?
     private var appSelection: AppSelection?
     private var appTargets: [UUID: NSRunningApplication] = [:]
     private var recentApps: [pid_t] = []
     private var activationObserver: AnyCancellable?
 
-    init(syntheticEventMarker: Int64?, onDictationActivityChanged: @escaping (Bool) -> Void) {
-        nativeDictation = NativeDictation(
-            syntheticEventMarker: syntheticEventMarker,
-            onDictationActivityChanged: onDictationActivityChanged
-        )
+    init(syntheticEventMarker: Int64?) {
+        nativeDictation = NativeDictation(syntheticEventMarker: syntheticEventMarker)
         remember(workspace.frontmostApplication)
         activationObserver = workspace.notificationCenter
             .publisher(for: NSWorkspace.didActivateApplicationNotification)

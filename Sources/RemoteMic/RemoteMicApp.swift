@@ -653,7 +653,8 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
             watchConnected: model.isWatchRemoteConnected,
             webState: model.webRemoteState,
             isStreaming: model.isStreaming,
-            voiceWarningLevel: model.voiceSessionWarningLevel
+            voiceWarningLevel: model.voiceSessionWarningLevel,
+            companion: companionRemote.status
         )
         refreshStatusItemPresentation()
         rebuildStatusMenu()
@@ -970,7 +971,8 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
             watchConnected: model.$isWatchRemoteConnected.eraseToAnyPublisher(),
             webState: model.$webRemoteState.eraseToAnyPublisher(),
             isStreaming: model.$isStreaming.eraseToAnyPublisher(),
-            voiceWarningLevel: model.$voiceSessionWarningLevel.eraseToAnyPublisher()
+            voiceWarningLevel: model.$voiceSessionWarningLevel.eraseToAnyPublisher(),
+            companion: companionRemote.statusPublisher
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] presentation in

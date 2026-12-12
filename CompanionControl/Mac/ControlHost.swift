@@ -4,6 +4,13 @@ import Network
 import OSLog
 import Security
 
+/// A saved pairing or a running listener alone cannot establish presence.
+public enum CompanionStatus: Sendable {
+    case idle, off, waiting, unavailable
+    case needsAccessibility, needsInput, needsApp, busy
+    case ready, dictating
+}
+
 /// The phone already keeps this invitation in its Keychain. Keep the same
 /// Bonjour name and PSK across listener lifetimes until an explicit reset.
 struct MacPairingStore {
@@ -55,7 +62,12 @@ struct MacPairingStore {
 final class ControlHost: ObservableObject {
     enum State { case stopped, starting, ready, unavailable }
 
-    @Published private(set) var state = State.stopped
+    @Published private(set) var state = State.stopped {
+        didSet { refreshStatus() }
+    }
+    @Published private(set) var status = CompanionStatus.idle
+    private var lastContact: ContinuousClock.Instant?
+    private var statusRefresh: Task<Void, Never>?
     @Published private(set) var invitation: ControlInvitation?
     @Published private(set) var needsPairing = true
     @Published private(set) var receivedRequest = false
@@ -79,12 +91,13 @@ final class ControlHost: ObservableObject {
         self.defaults = defaults
         self.setPowerInput = setPowerInput
         self.canStartDictation = canStartDictation
-        actions = MacActions(
-            syntheticEventMarker: syntheticEventMarker,
-            onDictationActivityChanged: onDictationActivityChanged
-        )
+        actions = MacActions(syntheticEventMarker: syntheticEventMarker)
         dictationMode = UserDefaults.standard.string(forKey: "companionDictationMode")
             .flatMap(DictationMode.init(rawValue:)) ?? .automatic
+        actions.nativeDictation.onDictationActivityChanged = { [weak self] active in
+            onDictationActivityChanged(active)
+            self?.refreshStatus()
+        }
     }
 
     private var listener: NWListener?
@@ -104,6 +117,46 @@ final class ControlHost: ObservableObject {
     private var watchInbox = WatchVoiceInbox()
     private let actions: MacActions
     private let log = Logger(subsystem: "com.sayall.companion-control", category: "host")
+
+    private func recordContact() {
+        lastContact = .now
+        // Audio packets also renew contact. Never run the readiness checks
+        // or allocate a new task for each packet.
+        guard statusRefresh == nil else { return }
+        refreshStatus()
+        statusRefresh = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self else { return }
+                self.refreshStatus()
+            }
+        }
+    }
+
+    func refreshStatus(now: ContinuousClock.Instant = .now) {
+        let next: CompanionStatus
+        switch state {
+        case .stopped: next = .off
+        case .unavailable: next = .unavailable
+        case .starting: next = .waiting
+        case .ready:
+            if actions.nativeDictation.isActive {
+                next = .dictating
+            } else if let lastContact, lastContact.duration(to: now) < CompanionPresence.lifetime {
+                next = actions.nativeDictation.readiness(mode: dictationMode, canStart: canStartDictation)
+            } else {
+                clearContact()
+                next = .waiting
+            }
+        }
+        if status != next { status = next }
+    }
+
+    private func clearContact() {
+        lastContact = nil
+        statusRefresh?.cancel()
+        statusRefresh = nil
+    }
 
     func start() {
         guard state != .ready, state != .starting else { return }
@@ -182,6 +235,7 @@ final class ControlHost: ObservableObject {
 
     private func applyPowerInput() {
         inputProblem = !setPowerInput(true)
+        refreshStatus()
         log.notice("listener operation_id=\(self.operation) power_input_ready=\(!self.inputProblem) needs_pairing=\(self.needsPairing)")
         if needsPairing || inputProblem || !AXIsProcessTrusted() { onNeedsAttention() }
     }
@@ -204,6 +258,7 @@ final class ControlHost: ObservableObject {
     }
 
     private func closeListener() {
+        clearContact()
         listener?.cancel()
         listener = nil
         for connection in connections.values { connection.cancel() }
@@ -260,6 +315,7 @@ final class ControlHost: ObservableObject {
                     } else { self.close(id) }
                     return
                 }
+                self.recordContact()
                 if !self.receivedRequest {
                     self.receivedRequest = true
                     self.needsPairing = false
@@ -292,7 +348,7 @@ final class ControlHost: ObservableObject {
                 }
                 let outcome: String
                 if case .failure(let failure) = reply { outcome = failure.rawValue } else { outcome = "accepted" }
-                if request.command.logName != "mac_voice_audio" || reply != .accepted {
+                if (request.command.logName != "mac_voice_audio" && request.command != .ping) || reply != .accepted {
                     self.log.info("kind=\(request.command.logName, privacy: .public) result=\(outcome, privacy: .public)")
                 }
                 if request.voiceSource != nil, case .macVoiceStarted(let session) = reply {

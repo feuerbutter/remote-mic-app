@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SayAllCompanionHost
 import SayAllMacRemoteCore
 import Testing
 @testable import RemoteMic
@@ -64,6 +65,7 @@ struct StatusItemPresentationTests {
         @Published var web: WebRemoteSessionState = .disabled
         @Published var streaming = false
         @Published var warning: VoiceSessionWarningLevel = .none
+        @Published var companion: CompanionStatus = .idle
 
         var presentation: AnyPublisher<StatusItemPresentation, Never> {
             StatusItemPresentation.publisher(
@@ -72,7 +74,8 @@ struct StatusItemPresentationTests {
                 watchConnected: $watch.eraseToAnyPublisher(),
                 webState: $web.eraseToAnyPublisher(),
                 isStreaming: $streaming.eraseToAnyPublisher(),
-                voiceWarningLevel: $warning.eraseToAnyPublisher()
+                voiceWarningLevel: $warning.eraseToAnyPublisher(),
+                companion: $companion.eraseToAnyPublisher()
             )
         }
 
@@ -96,14 +99,15 @@ struct StatusItemPresentationTests {
         fixture.setConnected(true, source: source)
         fixture.setConnected(false, source: source)
         fixture.setConnected(true, source: source)
-        #expect(observed == [.disconnected, .connected, .disconnected, .connected])
+        let connected: StatusItemPresentation = (1...2).contains(source) ? .mobileConnected : .connected
+        #expect(observed == [.disconnected, connected, .disconnected, connected])
     }
 
     @Test func publishedSnapshotDoesNotReadThePreviousModelValue() {
         let fixture = ConnectionFixture()
         var connectedWasPublishedBeforeStorageChanged = false
         let subscription = fixture.presentation.sink { state in
-            if state == .connected {
+            if state == .mobileConnected {
                 connectedWasPublishedBeforeStorageChanged = !fixture.phone
             }
         }
@@ -144,10 +148,59 @@ struct StatusItemPresentationTests {
         defer { subscription.cancel() }
         for source in 0..<4 { fixture.setConnected(true, source: source) }
         for source in 0..<3 { fixture.setConnected(false, source: source) }
-        #expect(observed == [.disconnected, .connected])
+        #expect(observed == [.disconnected, .connected, .mobileConnected, .connected])
         fixture.setConnected(false, source: 3)
         fixture.setConnected(false, source: 3)
-        #expect(observed == [.disconnected, .connected, .disconnected])
+        #expect(observed == [.disconnected, .connected, .mobileConnected, .connected, .disconnected])
+    }
+
+    @Test func companionChecksAndPowerRefreshEvenWhenBluetoothStaysConnected() {
+        let fixture = ConnectionFixture()
+        fixture.physical = true
+        var observed: [StatusItemPresentation] = []
+        let subscription = fixture.presentation.sink { observed.append($0) }
+        defer { subscription.cancel() }
+
+        fixture.companion = .waiting
+        fixture.companion = .ready
+        fixture.companion = .ready
+        fixture.companion = .dictating
+        fixture.companion = .ready
+        fixture.companion = .waiting
+        fixture.companion = .off
+        fixture.physical = false
+        fixture.physical = true
+        fixture.companion = .waiting
+        #expect(observed == [.connected, .ready, .streaming, .ready, .connected, .remoteOff, .connected])
+        #expect(observed.map(\.badge) == [.dash, .check, .check, .check, .dash, .cross, .dash])
+    }
+
+    @Test func listenerAndPairingAloneAreInsufficientAndWarningsKeepPriority() {
+        let fixture = ConnectionFixture()
+        var observed: [StatusItemPresentation] = []
+        let subscription = fixture.presentation.sink { observed.append($0) }
+        defer { subscription.cancel() }
+        #expect(observed.last?.badge == .cross)
+        fixture.companion = .waiting
+        #expect(observed.last?.badge == .cross)
+        fixture.companion = .unavailable
+        #expect(observed.last?.badge == .cross)
+        for problem: CompanionStatus in [.needsAccessibility, .needsInput, .needsApp, .busy] {
+            fixture.companion = problem
+            #expect(observed.last?.badge == .dash)
+        }
+        fixture.companion = .ready
+        #expect(observed.last?.badge == .check)
+        fixture.streaming = true
+        fixture.warning = .warning
+        fixture.companion = .off
+        #expect(observed.last == .streamingWarning)
+        #expect(observed.last?.badge == nil)
+        fixture.warning = .critical
+        #expect(observed.last == .streamingCritical)
+        #expect(observed.last?.badge == nil)
+        fixture.streaming = false
+        #expect(observed.last == .remoteOff)
     }
 
     @Test func streamingWinsDuringDisconnectAndRestoresCurrentConnectionState() {
@@ -164,7 +217,7 @@ struct StatusItemPresentationTests {
         fixture.phone = true
         fixture.streaming = false
         #expect(observed == [
-            .disconnected, .connected, .streaming, .disconnected, .streaming, .connected,
+            .disconnected, .connected, .streaming, .disconnected, .streaming, .mobileConnected,
         ])
     }
 
@@ -177,7 +230,7 @@ struct StatusItemPresentationTests {
         fixture.streaming = true
         let second = fixture.presentation.sink { observed.append($0) }
         second.cancel()
-        #expect(observed == [.connected, .streaming])
+        #expect(observed == [.mobileConnected, .streaming])
     }
 
     @Test func warningLevelUsesOnlyRC001AndRC003Thresholds() {
@@ -208,10 +261,10 @@ struct StatusItemPresentationTests {
         let action = NSSelectorFromString("openSettings:")
         button.target = target
         button.action = action
-        for state: StatusItemPresentation in [
-            .disconnected, .connected, .streaming, .streamingWarning, .streamingCritical, .disconnected
-        ] {
+        let originalSubviewCount = button.subviews.count
+        for state in StatusItemPresentation.allCases + [.disconnected] {
             state.apply(to: button, description: "SayAll: \(state.rawValue)")
+            #expect(button.subviews.count == originalSubviewCount + (state.badge == nil ? 0 : 1))
             #expect(button.appearsDisabled == (state == .disconnected))
             #expect(button.isEnabled)
             #expect(button.target === target)
@@ -244,9 +297,7 @@ struct StatusItemPresentationTests {
             let strings = try #require(
                 PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String]
             )
-            for state: StatusItemPresentation in [
-                .disconnected, .connected, .streaming, .streamingWarning, .streamingCritical
-            ] {
+            for state in StatusItemPresentation.allCases {
                 let template = try #require(strings[state.descriptionKey])
                 #expect(template.components(separatedBy: "%@").count == 2)
                 #expect(!template.contains("Xiaomi"))

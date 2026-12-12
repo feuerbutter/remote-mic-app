@@ -1,6 +1,13 @@
 import CryptoKit
 import Foundation
 
+// Ordinary control sockets close after one reply. Foreground clients
+// renew presence, allowing for one missed check without a flicker.
+enum CompanionPresence {
+    static let interval: Duration = .seconds(10)
+    static let lifetime: Duration = .seconds(25)
+}
+
 enum MacAction: String, Codable, CaseIterable, Sendable {
     case scrollUp, scrollDown, pageUp, pageDown, previousPage, nextPage, lastApp, missionControl
     case enter, backspace, up, down, newLine

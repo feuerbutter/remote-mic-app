@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SayAllCompanionHost
 import SayAllMacRemoteCore
 
 enum VoiceSessionWarningLevel: String, Equatable {
@@ -16,9 +17,18 @@ enum VoiceSessionWarningLevel: String, Equatable {
 }
 
 /// Presentation only: a connection is not proof that audio or input permissions are ready.
-enum StatusItemPresentation: String, Equatable {
+enum StatusItemPresentation: String, CaseIterable {
     case disconnected
     case connected
+    case mobileConnected = "mobile_connected"
+    case remoteOff = "remote_off"
+    case waiting
+    case unavailable
+    case needsAccessibility = "needs_accessibility"
+    case needsInput = "needs_input"
+    case needsApp = "needs_app"
+    case busy
+    case ready
     case streaming
     case streamingWarning = "streaming_warning"
     case streamingCritical = "streaming_critical"
@@ -38,7 +48,8 @@ enum StatusItemPresentation: String, Equatable {
         watchConnected: Bool,
         webState: WebRemoteSessionState,
         isStreaming: Bool,
-        voiceWarningLevel: VoiceSessionWarningLevel = .none
+        voiceWarningLevel: VoiceSessionWarningLevel = .none,
+        companion: CompanionStatus = .idle
     ) -> Self {
         if isStreaming {
             switch voiceWarningLevel {
@@ -47,9 +58,22 @@ enum StatusItemPresentation: String, Equatable {
             case .critical: return .streamingCritical
             }
         }
-        if physicalConnected || phoneConnected || watchConnected { return .connected }
+        switch companion {
+        case .dictating: return .streaming
+        case .ready: return .ready
+        case .needsAccessibility: return .needsAccessibility
+        case .needsInput: return .needsInput
+        case .needsApp: return .needsApp
+        case .busy: return .busy
+        // An explicit Stop wins even if the Xiaomi remote stays on Bluetooth.
+        case .off: return .remoteOff
+        case .unavailable: return .unavailable
+        case .idle, .waiting: break
+        }
+        if phoneConnected || watchConnected { return .mobileConnected }
+        if physicalConnected { return .connected }
         if case .connected = webState { return .connected }
-        return .disconnected
+        return companion == .waiting ? .waiting : .disconnected
     }
 
     static func publisher(
@@ -58,25 +82,38 @@ enum StatusItemPresentation: String, Equatable {
         watchConnected: AnyPublisher<Bool, Never>,
         webState: AnyPublisher<WebRemoteSessionState, Never>,
         isStreaming: AnyPublisher<Bool, Never>,
-        voiceWarningLevel: AnyPublisher<VoiceSessionWarningLevel, Never>? = nil
+        voiceWarningLevel: AnyPublisher<VoiceSessionWarningLevel, Never>? = nil,
+        companion: AnyPublisher<CompanionStatus, Never> = Just(.idle).eraseToAnyPublisher()
     ) -> AnyPublisher<Self, Never> {
         let warning = voiceWarningLevel ?? Just(VoiceSessionWarningLevel.none).eraseToAnyPublisher()
         return Publishers.CombineLatest4(
             physicalConnected, phoneConnected, watchConnected, webState
         )
-        .combineLatest(isStreaming, warning)
-        .map { connections, streaming, warningLevel in
+        .combineLatest(isStreaming, warning, companion)
+        .map { connections, streaming, warningLevel, companionStatus in
             resolve(
                 physicalConnected: connections.0,
                 phoneConnected: connections.1,
                 watchConnected: connections.2,
                 webState: connections.3,
                 isStreaming: streaming,
-                voiceWarningLevel: warningLevel
+                voiceWarningLevel: warningLevel,
+                companion: companionStatus
             )
         }
         .removeDuplicates()
         .eraseToAnyPublisher()
+    }
+
+    enum Badge { case check, dash, cross }
+
+    var badge: Badge? {
+        switch self {
+        case .ready, .streaming, .mobileConnected: return .check
+        case .connected, .needsAccessibility, .needsInput, .needsApp, .busy: return .dash
+        case .disconnected, .remoteOff, .waiting, .unavailable: return .cross
+        case .streamingWarning, .streamingCritical: return nil
+        }
     }
 
     @MainActor
@@ -105,6 +142,7 @@ enum StatusItemPresentation: String, Equatable {
         button.appearsDisabled = self == .disconnected
         button.toolTip = description
         button.setAccessibilityLabel(description)
+        StatusBadgeView.update(badge, on: button)
     }
 
     private static func coloredImage(_ source: NSImage?, color: NSColor) -> NSImage? {
@@ -118,6 +156,67 @@ enum StatusItemPresentation: String, Equatable {
         rect.fill(using: .sourceIn)
         image.isTemplate = false
         return image
+    }
+}
+
+/// Leave the microphone as a native template so macOS can adapt it to the
+/// menu bar background. Only the small, non-interactive badge is in color.
+@MainActor
+private final class StatusBadgeView: NSView {
+    private var badge: StatusItemPresentation.Badge = .cross
+
+    static func update(_ badge: StatusItemPresentation.Badge?, on button: NSStatusBarButton) {
+        let existing = button.subviews.compactMap { $0 as? StatusBadgeView }.first
+        guard let badge else { existing?.removeFromSuperview(); return }
+        let view = existing ?? StatusBadgeView()
+        if existing == nil {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.setAccessibilityElement(false)
+            button.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.widthAnchor.constraint(equalToConstant: 10),
+                view.heightAnchor.constraint(equalToConstant: 10),
+                view.centerXAnchor.constraint(equalTo: button.centerXAnchor, constant: 6),
+                view.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: 5),
+            ])
+        }
+        view.badge = badge
+        view.needsDisplay = true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let color: NSColor
+        let mark = NSBezierPath()
+        switch badge {
+        case .check:
+            color = .systemGreen
+            mark.move(to: NSPoint(x: 2.5, y: 5))
+            mark.line(to: NSPoint(x: 4.3, y: 3.2))
+            mark.line(to: NSPoint(x: 7.6, y: 7))
+        case .dash:
+            color = .systemYellow
+            mark.move(to: NSPoint(x: 2.7, y: 5))
+            mark.line(to: NSPoint(x: 7.3, y: 5))
+        case .cross:
+            color = .systemRed
+            mark.move(to: NSPoint(x: 3.2, y: 3.2))
+            mark.line(to: NSPoint(x: 6.8, y: 6.8))
+            mark.move(to: NSPoint(x: 3.2, y: 6.8))
+            mark.line(to: NSPoint(x: 6.8, y: 3.2))
+        }
+        let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.4, dy: 0.4))
+        color.setFill()
+        circle.fill()
+        NSColor.black.withAlphaComponent(0.6).setStroke()
+        circle.lineWidth = 0.8
+        circle.stroke()
+        mark.lineWidth = 1.5
+        mark.lineCapStyle = .round
+        mark.lineJoinStyle = .round
+        NSColor.black.setStroke()
+        mark.stroke()
     }
 }
 

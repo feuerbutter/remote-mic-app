@@ -671,7 +671,16 @@
 "status_item.voice_active_accessibility" = "小米蓝牙遥控器 2 Pro 正在传输语音";
 "status_item.accessibility_label" = "小米蓝牙遥控器 2 Pro";
 "status_item.state.disconnected" = "%@：未连接设备";
-"status_item.state.connected" = "%@：设备已连接";
+"status_item.state.connected" = "%@：仅遥控器在线，暂未收到 iPhone 或手表的响应";
+"status_item.state.mobile_connected" = "%@：iPhone 或手表已连接";
+"status_item.state.remote_off" = "%@：手机和手表遥控已关闭";
+"status_item.state.waiting" = "%@：正在监听，暂无设备连接";
+"status_item.state.unavailable" = "%@：手机和手表遥控启动失败";
+"status_item.state.needs_accessibility" = "%@：请允许辅助功能权限以使用听写";
+"status_item.state.needs_input" = "%@：请将声音输入切换为无线麦 SayAll 或 BlackHole 2ch";
+"status_item.state.needs_app" = "%@：请打开选定的听写应用并聚焦编辑框";
+"status_item.state.busy" = "%@：其他音频会话尚未结束";
+"status_item.state.ready" = "%@：可使用 iPhone 或手表听写";
 "status_item.state.streaming" = "%@：正在传输语音";
 "about.alert.description_with_version" = "版本 %1$@\n小米蓝牙遥控器 2 Pro 的无线语音与快捷操作工具。";
 "common.action.ok" = "好";

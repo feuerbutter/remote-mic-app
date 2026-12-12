@@ -10,9 +10,8 @@ final class ControlProtocolTests: XCTestCase {
         let service = "com.sayall.control.test.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: service))
         var changes = [Bool]()
-        var checks = 0
         let host = ControlHost(store: MacPairingStore(service: service), defaults: defaults,
-                               canStartDictation: { checks += 1; return false },
+                               canStartDictation: { false },
                                onDictationActivityChanged: { changes.append($0) })
         defer {
             host.stop()
@@ -35,7 +34,7 @@ final class ControlProtocolTests: XCTestCase {
             client.cancel()
             XCTAssertEqual(response, .failure(.macVoiceBusy))
         }
-        XCTAssertEqual(checks, 2)
+        XCTAssertNotEqual(host.status, .ready)
         XCTAssertTrue(changes.isEmpty)
     }
 
@@ -67,18 +66,25 @@ final class ControlProtocolTests: XCTestCase {
             }
         }
         let first = makeHost()
+        XCTAssertEqual(first.status, .idle)
         first.powerOn()
         first.powerOn()
         let original = try await ready(first)
         XCTAssertEqual(routes, [true])
         XCTAssertTrue(first.needsPairing)
+        XCTAssertEqual(first.status, .waiting)
         let discovery = PairedMacDiscovery()
         defer { discovery.stop() }
         let connected = expectation(description: "Automatically authenticate the saved Mac")
+        let renewed = expectation(description: "Refresh presence while the app stays in front")
         let stopped = expectation(description: "Observe the service disappear")
         let reconnected = expectation(description: "Reconnect without a user command")
         var responses: [Bool] = []
         discovery.start(original) { online in
+            if responses.last == online {
+                if responses == [true] { renewed.fulfill() }
+                return
+            }
             responses.append(online)
             switch responses {
             case [true]: connected.fulfill()
@@ -90,9 +96,18 @@ final class ControlProtocolTests: XCTestCase {
         await fulfillment(of: [connected], timeout: 8)
         XCTAssertTrue(first.receivedRequest)
         XCTAssertFalse(first.needsPairing)
+        XCTAssertNotEqual(first.status, .waiting)
+        // A one-shot request closes its socket. Presence must survive that
+        // close, expire without further contact, then recover on a new ping.
+        first.refreshStatus(now: .now.advanced(by: CompanionPresence.lifetime))
+        XCTAssertEqual(first.status, .waiting)
+        XCTAssertFalse(first.needsPairing)
+        await fulfillment(of: [renewed], timeout: 17)
+        XCTAssertNotEqual(first.status, .waiting)
         first.powerOn()
         XCTAssertTrue(first.invitation == original)
         first.stop()
+        XCTAssertEqual(first.status, .off)
         XCTAssertNil(first.invitation)
         XCTAssertFalse(first.receivedRequest)
         XCTAssertEqual(routes.last, false)
@@ -114,6 +129,7 @@ final class ControlProtocolTests: XCTestCase {
         let rejected = await ping(original)
         XCTAssertEqual(rejected, .failure(.unreachable))
         XCTAssertFalse(next.receivedRequest)
+        XCTAssertEqual(next.status, .waiting)
         let accepted = await ping(rotated)
         XCTAssertEqual(accepted, .accepted)
         next.stop()
@@ -121,6 +137,7 @@ final class ControlProtocolTests: XCTestCase {
         next.stop()
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertEqual(next.state, .stopped)
+        XCTAssertEqual(next.status, .off)
         XCTAssertNil(next.invitation)
         XCTAssertEqual(routes.last, false)
     }

@@ -62,6 +62,19 @@ private struct WatchRemoteView: View {
             if phase != .active { scrolling.clear() }
             if phase == .active { crownFocused = true }
         }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            // A wrist raise can precede WCSession activation. Never queue
+            // a control action or block the controls to check presence.
+            while !Task.isCancelled {
+                let activated = WCSession.default.activationState == .activated
+                if activated && !voice.isActive && !busy && !scrolling.inFlight {
+                    _ = await relay.send(.ping)
+                }
+                do { try await Task.sleep(for: activated ? CompanionPresence.interval : .seconds(1)) }
+                catch { return }
+            }
+        }
     }
 
     private var status: LocalizedStringKey? {

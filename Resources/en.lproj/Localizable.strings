@@ -671,7 +671,16 @@
 "status_item.voice_active_accessibility" = "Xiaomi Bluetooth Remote 2 Pro voice active";
 "status_item.accessibility_label" = "Xiaomi Bluetooth Remote 2 Pro";
 "status_item.state.disconnected" = "%@: No devices connected";
-"status_item.state.connected" = "%@: Device connected";
+"status_item.state.connected" = "%@: Remote only. No recent contact with iPhone or Watch.";
+"status_item.state.mobile_connected" = "%@: iPhone or Watch connected";
+"status_item.state.remote_off" = "%@: Phone & Watch Remote is off";
+"status_item.state.waiting" = "%@: Listening. No devices connected.";
+"status_item.state.unavailable" = "%@: Phone & Watch Remote couldn’t start";
+"status_item.state.needs_accessibility" = "%@: Allow Accessibility for dictation";
+"status_item.state.needs_input" = "%@: Select SayAll or BlackHole 2ch as the sound input";
+"status_item.state.needs_app" = "%@: Open the selected dictation app and focus an editor";
+"status_item.state.busy" = "%@: Another audio session is still in progress";
+"status_item.state.ready" = "%@: Ready for iPhone or Watch dictation";
 "status_item.state.streaming" = "%@: Voice active";
 "about.alert.description_with_version" = "Version %1$@\nWireless voice and shortcut controls for Xiaomi Bluetooth Remote 2 Pro and Apple Remote.";
 "common.action.ok" = "OK";

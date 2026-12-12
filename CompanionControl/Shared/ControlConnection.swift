@@ -62,6 +62,7 @@ enum ControlConnection {
 final class PairedMacDiscovery {
     private var browser: NWBrowser?
     private var probe: ControlClientExchange?
+    private var renewal: Task<Void, Never>?
     private var advertised = false
 
     func start(_ invitation: ControlInvitation, onResponse: @escaping (Bool) -> Void) {
@@ -76,18 +77,11 @@ final class PairedMacDiscovery {
             Task { @MainActor in
                 guard let self, let browser, self.browser === browser, present != self.advertised else { return }
                 self.advertised = present
+                self.renewal?.cancel()
                 self.probe?.cancel()
                 self.probe = nil
                 guard present else { onResponse(false); return }
-                let probe = ControlClientExchange(.ping, invitation: invitation)
-                self.probe = probe
-                probe.start { [weak self, weak probe] reply in
-                    Task { @MainActor in
-                        guard let self, let probe, self.probe === probe else { return }
-                        self.probe = nil
-                        onResponse(reply == .accepted)
-                    }
-                }
+                self.check(invitation, onResponse: onResponse)
             }
         }
         browser.stateUpdateHandler = { [weak self, weak browser] state in
@@ -101,7 +95,25 @@ final class PairedMacDiscovery {
         browser.start(queue: .main)
     }
 
+    private func check(_ invitation: ControlInvitation, onResponse: @escaping (Bool) -> Void) {
+        let probe = ControlClientExchange(.ping, invitation: invitation)
+        self.probe = probe
+        probe.start { [weak self, weak probe] reply in
+            Task { @MainActor in
+                guard let self, let probe, self.probe === probe else { return }
+                self.probe = nil
+                self.renewal = Task { [weak self] in
+                    do { try await Task.sleep(for: CompanionPresence.interval) } catch { return }
+                    self?.check(invitation, onResponse: onResponse)
+                }
+                onResponse(reply == .accepted)
+            }
+        }
+    }
+
     func stop() {
+        renewal?.cancel()
+        renewal = nil
         browser?.cancel()
         browser = nil
         advertised = false
