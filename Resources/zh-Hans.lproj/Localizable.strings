@@ -256,6 +256,8 @@
 "action.next_command_right" = "下一首";
 "action.custom_shortcut" = "自定义快捷键";
 "action.focus_input" = "聚焦输入框";
+"action.start_companion_remote" = "开启手机和手表遥控";
+"action.stop_companion_remote" = "关闭手机和手表遥控";
 "action.open_custom_application" = "打开自定义 APP";
 "action.toggle_long_recording" = "切换持续录音";
 "action.open_remote_mic" = "打开无线麦 SayAll";
@@ -697,8 +699,8 @@
 "about.preferences.show_status_bar_icon_help" = "如果程序坞 Dock 和顶部菜单栏图标都已关闭，可再次启动无线麦 SayAll 来打开设置";
 "about.preferences.app_icon" = "应用图标";
 "about.preferences.app_icon_help" = "选择在程序坞 Dock、应用切换器和设置窗口中显示的图标";
-"about.preferences.app_icon_standard" = "经典鸭";
-"about.preferences.app_icon_faceted_duck" = "几何鸭";
+"about.preferences.app_icon_standard" = "蓝色麦克风";
+"about.preferences.app_icon_faceted_duck" = "青色麦克风";
 "about.preferences.language" = "应用语言";
 "about.page.hero_subtitle" = "集中查看无线语音工作台的版本、偏好与支持信息";
 "about.page.hero_description" = "让遥控器成为随手可用的 Mac 语音与快捷操作入口。";
@@ -1721,3 +1723,5 @@
 "voice_silence_notice.title" = "还在录音";
 
 "voice_silence_notice.text" = "已经 %d 秒没有声音。按一次语音键结束。";
+
+"menu.phone_watch_remote" = "手机与手表遥控…";

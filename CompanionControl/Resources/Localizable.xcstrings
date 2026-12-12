@@ -1,0 +1,1016 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Accessibility access needed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要辅助功能权限"
+          }
+        }
+      }
+    },
+    "Accessibility allowed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已允许辅助功能"
+          }
+        }
+      }
+    },
+    "Allow microphone and speech recognition access on your iPhone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 iPhone 上允许访问麦克风和语音识别。"
+          }
+        }
+      }
+    },
+    "Camera unavailable. Paste the pairing code instead.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相机不可用。请粘贴配对码。"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "Cancel app selection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消选择 App"
+          }
+        }
+      }
+    },
+    "Cancel dictation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消听写"
+          }
+        }
+      }
+    },
+    "Can’t access the pairing in Keychain. Unlock it and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取钥匙串中的配对信息。请解锁钥匙串后重试。"
+          }
+        }
+      }
+    },
+    "Check connection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查连接"
+          }
+        }
+      }
+    },
+    "Choose a Mac app again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重新选择要切换的 Mac App。"
+          }
+        }
+      }
+    },
+    "Confirm app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认切换 App"
+          }
+        }
+      }
+    },
+    "Copy code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制配对码"
+          }
+        }
+      }
+    },
+    "Copy transcription": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制听写文字"
+          }
+        }
+      }
+    },
+    "Couldn’t restore the microphone. Choose a device in Sound → Input.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法恢复麦克风。请在“声音 → 输入”中选择设备。"
+          }
+        }
+      }
+    },
+    "Couldn’t select SayAll. Check Sound → Input and press Power again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法选择无线麦 SayAll。请检查“声音 → 输入”，然后再次按电源键。"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退格"
+          }
+        }
+      }
+    },
+    "Dictate text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "听写"
+          }
+        }
+      }
+    },
+    "Dictation canceled.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消听写。"
+          }
+        }
+      }
+    },
+    "Dictation expired. Start it again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "听写已超时。请重新开始。"
+          }
+        }
+      }
+    },
+    "Down": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向下"
+          }
+        }
+      }
+    },
+    "Enable Accessibility": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启辅助功能"
+          }
+        }
+      }
+    },
+    "Enter": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回车"
+          }
+        }
+      }
+    },
+    "Enter or dictate text": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入或听写文字"
+          }
+        }
+      }
+    },
+    "Focus Codex or open Gemini on the Mac first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在 Mac 上聚焦 Codex，或打开 Gemini。"
+          }
+        }
+      }
+    },
+    "Forget Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消配对"
+          }
+        }
+      }
+    },
+    "Forget this Mac?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消与此 Mac 的配对？"
+          }
+        }
+      }
+    },
+    "Hide code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏配对码"
+          }
+        }
+      }
+    },
+    "If SayAll Control is already enabled, remove that entry in System Settings and add the installed app again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果 SayAll Control 已打开，请在系统设置中移除该条目，然后重新添加已安装的 App。"
+          }
+        }
+      }
+    },
+    "Insert on Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Mac 上插入"
+          }
+        }
+      }
+    },
+    "Last app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个 App"
+          }
+        }
+      }
+    },
+    "Left": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向左"
+          }
+        }
+      }
+    },
+    "Mac Remote": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遥控 Mac"
+          }
+        }
+      }
+    },
+    "Mac connection": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 连接"
+          }
+        }
+      }
+    },
+    "Mac dictation is already in progress.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 听写正在进行。"
+          }
+        }
+      }
+    },
+    "Mac dictation was interrupted. Try again with the same Mac app focused.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 听写已中断。请保持同一个 Mac App 处于前台，然后重试。"
+          }
+        }
+      }
+    },
+    "Mac responded": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 已响应"
+          }
+        }
+      }
+    },
+    "Mac unavailable. Check that it is awake and the remote is running.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法连接 Mac。请确认 Mac 已唤醒并已启动遥控。"
+          }
+        }
+      }
+    },
+    "Microphone unavailable. Check microphone permission.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "麦克风不可用，请检查麦克风权限。"
+          }
+        }
+      }
+    },
+    "Mission Control": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调度中心"
+          }
+        }
+      }
+    },
+    "Navigate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导航"
+          }
+        }
+      }
+    },
+    "New line": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换行"
+          }
+        }
+      }
+    },
+    "No final speech result. Try speaking again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未获得完整的听写结果。请重试。"
+          }
+        }
+      }
+    },
+    "No microphone signal. Check the microphone and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有检测到麦克风信号，请检查麦克风后再试。"
+          }
+        }
+      }
+    },
+    "No other apps are open on the Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 上没有其他已打开的 App。"
+          }
+        }
+      }
+    },
+    "Not verified": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未验证"
+          }
+        }
+      }
+    },
+    "On-device dictation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本机听写"
+          }
+        }
+      }
+    },
+    "On-device speech recognition is unavailable for this language.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此语言暂不支持设备端语音识别。"
+          }
+        }
+      }
+    },
+    "Open SayAll Control on your paired iPhone and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在配对的 iPhone 上打开 SayAll Control，然后重试。"
+          }
+        }
+      }
+    },
+    "Page down": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向下翻页"
+          }
+        }
+      }
+    },
+    "Page up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向上翻页"
+          }
+        }
+      }
+    },
+    "Pair": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对"
+          }
+        }
+      }
+    },
+    "Pair with the Mac from your iPhone.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先使用 iPhone 与 Mac 配对。"
+          }
+        }
+      }
+    },
+    "Pair with your Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与 Mac 配对"
+          }
+        }
+      }
+    },
+    "Paired device reached this Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已收到配对设备的请求"
+          }
+        }
+      }
+    },
+    "Pairing QR code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配对二维码"
+          }
+        }
+      }
+    },
+    "Paste pairing code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴配对码"
+          }
+        }
+      }
+    },
+    "Press Power on the remote or start Phone & Watch Remote in SayAll on your Mac. Use the same Wi-Fi network.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请连接同一无线网络，按遥控器电源键，或在 Mac 的无线麦 SayAll 中开启“手机与手表遥控”。"
+          }
+        }
+      }
+    },
+    "Quit SayAll Control": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 SayAll Control"
+          }
+        }
+      }
+    },
+    "Ready for iPhone and Watch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已就绪，等待 iPhone 和手表连接"
+          }
+        }
+      }
+    },
+    "Remote off. Starting again keeps your pairing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "遥控已关闭。下次开启时会沿用原有配对。"
+          }
+        }
+      }
+    },
+    "Reset pairing": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置配对"
+          }
+        }
+      }
+    },
+    "Reset pairing?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置配对？"
+          }
+        }
+      }
+    },
+    "Resetting disconnects all devices and requires a new scan.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置会断开所有设备，下次使用时需重新扫码。"
+          }
+        }
+      }
+    },
+    "Right": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向右"
+          }
+        }
+      }
+    },
+    "SayAll Control": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SayAll Control"
+          }
+        }
+      }
+    },
+    "Scan Mac pairing code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描 Mac 配对码"
+          }
+        }
+      }
+    },
+    "Scan QR code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "扫描二维码"
+          }
+        }
+      }
+    },
+    "Scan with SayAll Control on your iPhone. Both devices must be on the same network.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 iPhone 上的 SayAll Control 扫码。两台设备须连接同一本地网络。"
+          }
+        }
+      }
+    },
+    "Scroll": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滚动"
+          }
+        }
+      }
+    },
+    "Scroll Mac": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "滚动 Mac 内容"
+          }
+        }
+      }
+    },
+    "Scroll down": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向下滚动"
+          }
+        }
+      }
+    },
+    "Scroll up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向上滚动"
+          }
+        }
+      }
+    },
+    "Select SayAll as the input in Mac Sound settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Mac 的声音设置中选择 SayAll 作为输入。"
+          }
+        }
+      }
+    },
+    "Select a text field on the Mac first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先在 Mac 上选中文本输入框。"
+          }
+        }
+      }
+    },
+    "Select a text field on your Mac before speaking.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "说话之前，请在 Mac 上选中文本输入框。"
+          }
+        }
+      }
+    },
+    "Show pairing code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示配对码"
+          }
+        }
+      }
+    },
+    "Start Mac dictation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始 Mac 听写"
+          }
+        }
+      }
+    },
+    "Start dictation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始听写"
+          }
+        }
+      }
+    },
+    "Start remote": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启动遥控"
+          }
+        }
+      }
+    },
+    "Starting remote…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在启动遥控…"
+          }
+        }
+      }
+    },
+    "Stop and insert": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止并插入"
+          }
+        }
+      }
+    },
+    "Stop dictation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止听写"
+          }
+        }
+      }
+    },
+    "Stop remote": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止遥控"
+          }
+        }
+      }
+    },
+    "Stopping keeps your pairing. Resetting disconnects all devices and requires a new scan.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止遥控会保留配对。重置会断开所有设备，下次使用时需重新扫码。"
+          }
+        }
+      }
+    },
+    "Switch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换"
+          }
+        }
+      }
+    },
+    "Switch app": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换 App"
+          }
+        }
+      }
+    },
+    "Text submitted to the Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文字已发送到 Mac。"
+          }
+        }
+      }
+    },
+    "The Mac could not send that action.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 无法发送该操作。"
+          }
+        }
+      }
+    },
+    "The Mac host needs Accessibility access. Check the SayAll Control menu on the Mac.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 上的遥控服务需要辅助功能权限。请查看 Mac 菜单栏中的 SayAll Control。"
+          }
+        }
+      }
+    },
+    "The focused field changed. Start dictation again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入焦点已改变。请重新开始听写。"
+          }
+        }
+      }
+    },
+    "The iPhone could not remove this pairing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone 无法移除此配对。"
+          }
+        }
+      }
+    },
+    "The iPhone could not save this pairing.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone 无法保存此配对。"
+          }
+        }
+      }
+    },
+    "The iPhone microphone could not start.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动 iPhone 麦克风。"
+          }
+        }
+      }
+    },
+    "The local remote could not start.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法启动本地遥控服务。"
+          }
+        }
+      }
+    },
+    "The microphone is muted. Unmute it and try again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "麦克风已静音，请取消静音后再试。"
+          }
+        }
+      }
+    },
+    "This Mac field did not accept the text.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 上的输入框无法接受文字。"
+          }
+        }
+      }
+    },
+    "This pairing code is invalid.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此配对码无效。"
+          }
+        }
+      }
+    },
+    "Try again": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重试"
+          }
+        }
+      }
+    },
+    "Up": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向上"
+          }
+        }
+      }
+    },
+    "Update the Mac and mobile apps to the same build.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请将 Mac 和移动端 App 更新到同一个构建版本。"
+          }
+        }
+      }
+    },
+    "Use a short, single-line transcription.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用简短的单行听写文字。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

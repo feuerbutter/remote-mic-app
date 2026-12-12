@@ -57,6 +57,64 @@ struct RemoteButtonInteractionTests {
         #expect(!controller.isTracking(.ok))
     }
 
+    @Test func companionPowerGesturesSurviveReloadAndDispatchOnce() throws {
+        let name = "SayAll.Power.\(UUID())"
+        let defaults = try #require(TestUserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let profile = RemoteDeviceProfile(model: .rc003, mappings: .init(
+            buttonBindings: AppSettings.defaultBindings, buttonShortcuts: [:],
+            secondaryButtonBindings: [.power: [.doubleClick: .init(action: .focusInput, shortcut: nil)]]))
+        defaults.set(try JSONEncoder().encode([profile]), forKey: "remoteDeviceProfiles")
+        defaults.set(profile.id.uuidString, forKey: "selectedRemoteProfileID")
+        let settings = AppSettings(defaults: defaults)
+        settings.setBaseBinding(.init(action: .startCompanionRemote, shortcut: nil),
+                                for: .power, trigger: .singleClick, profileID: profile.id)
+        settings.setBaseBinding(.init(action: .stopCompanionRemote, shortcut: nil),
+                                for: .power, trigger: .longPress, profileID: profile.id)
+        let reloaded = AppSettings(defaults: defaults)
+        let config = reloaded.interactionSnapshot(for: .power, profileID: profile.id)
+        let model = BridgeAppModel(settings: reloaded)
+        var power: [Bool] = []
+        model.onCompanionPower = { power.append($0) }
+        let clock = InteractionClock()
+        let controller = RemoteButtonInteractionController(scheduler: clock)
+        var actions: [ButtonAction] = []
+        func edge(_ phase: RemoteButtonPhase) {
+            controller.handle(phase, button: .power, snapshot: config, valid: { true }) { _, action in
+                actions.append(action.action)
+                if action.action == .focusInput { return true }
+                return model.performExternalConfiguredAction(action)
+            }
+        }
+        edge(.press)
+        clock.advance(100)
+        edge(.release)
+        clock.advance(399)
+        #expect(actions.isEmpty)
+        clock.advance(400)
+        #expect(power == [true])
+        clock.advance(1000)
+        edge(.press)
+        clock.advance(1549)
+        #expect(power == [true])
+        clock.advance(1550)
+        #expect(power == [true, false])
+        clock.advance(2500)
+        edge(.release)
+        clock.advance(3000)
+        edge(.press)
+        clock.advance(3134)
+        edge(.release)
+        clock.advance(3223)
+        edge(.press)
+        clock.advance(3388)
+        edge(.release)
+        clock.advance(4000)
+        #expect(actions == [.startCompanionRemote, .stopCompanionRemote, .focusInput])
+        #expect(power == [true, false])
+        #expect(!config.single.allowsSingleClickRepeat && !config.long.allowsSingleClickRepeat)
+    }
+
     @Test func longPressStartsAtDownAndSuppressesReleaseClick() {
         let clock = InteractionClock()
         let controller = RemoteButtonInteractionController(scheduler: clock)

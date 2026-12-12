@@ -85,6 +85,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remotemic._tcp</string>
+		<string>_sayallctl._tcp</string>
 	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>GPL-3.0-only</string>

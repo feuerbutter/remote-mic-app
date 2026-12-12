@@ -852,7 +852,7 @@ enum KeyboardInjector {
             break
         case .openCustomApplication:
             break
-        case .toggleLongRecording, .openCommonPhrases:
+        case .toggleLongRecording, .openCommonPhrases, .startCompanionRemote, .stopCompanionRemote:
             break
         case .openRemoteMic, .openCodex, .openWorkBuddy, .openClaude, .openCmux, .openWeChat, .openCursor, .openXcode,
              .openSlack, .openWeCom, .openNeteaseMusic, .openChrome, .openSafari, .openZed, .openDimAgent:
@@ -1149,6 +1149,31 @@ enum KeyboardInjector {
                               requestID: frontmostFocusRequests.begin(), completion: completion)
     }
 
+    // A button can quietly skip SayAll itself. A macro must still receive false
+    // so it cannot run subsequent steps against an unfocused destination.
+    static func focusForButton(
+        accessibilityTrusted: () -> Bool = { isAccessibilityTrusted },
+        frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication },
+        completion: @escaping (ActionFeedbackResult) -> Void
+    ) -> Bool {
+        let start = ContinuousClock.now
+        let started = focusFrontmostComposer(
+            requestGate: frontmostFocusRequests,
+            requestID: frontmostFocusRequests.begin(),
+            accessibilityTrusted: accessibilityTrusted,
+            frontmostApplication: frontmostApplication,
+            onSelfFrontmost: { completion(.skippedSelfFocus) }
+        ) { focused in
+            if focused {
+                completion(.success)
+            } else {
+                completion(start.duration(to: .now) >= .seconds(9) ? .timedOut : .failure(.executionFailed))
+            }
+        }
+        if !started { completion(.failure(.executionFailed)) }
+        return started
+    }
+
     static func focusFrontmostComposerForMacro() async throws -> Bool {
         let operationID = UUID().uuidString
         let startedAt = ContinuousClock.now
@@ -1173,6 +1198,7 @@ enum KeyboardInjector {
         requestID: UInt64,
         accessibilityTrusted: () -> Bool = { isAccessibilityTrusted },
         frontmostApplication: () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication },
+        onSelfFrontmost: (() -> Void)? = nil,
         completion: @escaping (Bool) -> Void
     ) -> Bool {
         guard requestGate.isCurrent(requestID) else { return false }
@@ -1184,7 +1210,9 @@ enum KeyboardInjector {
             AppLogger.shared.write(
                 "APP FOCUS operation_id=\(requestID) phase=completed result=skipped reason=self_frontmost"
             )
-            completeComposerFocus(false, requestID: requestID, requestGate: requestGate, completion: completion)
+            completeComposerFocus(false, requestID: requestID, requestGate: requestGate) { _ in
+                if let onSelfFrontmost { onSelfFrontmost() } else { completion(false) }
+            }
             return true
         }
         if application.bundleIdentifier == PresetApplication.cmux.bundleIdentifier,

@@ -76,6 +76,7 @@ final class MacMicrophoneCapture {
     func start(
         input: AudioDeviceInfo,
         operationID: UInt64,
+        preferAVCapture: Bool = false,
         onSamples: @escaping ([Int16]) -> Void,
         onFailure: @escaping (MacMicrophoneFailure) -> Void,
         completion: @escaping (MacMicrophoneFailure?) -> Void
@@ -107,7 +108,7 @@ final class MacMicrophoneCapture {
             let transport = CoreAudioDeviceCatalog.transportType(for: resolvedInput.id)
             let isBluetooth = transport == kAudioDeviceTransportTypeBluetooth ||
                 transport == kAudioDeviceTransportTypeBluetoothLE
-            if isBluetooth {
+            if preferAVCapture || isBluetooth {
                 startAVCapture(
                     input: resolvedInput,
                     operationID: operationID,

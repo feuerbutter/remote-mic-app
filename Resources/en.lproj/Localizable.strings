@@ -256,6 +256,8 @@
 "action.next_command_right" = "Next Track";
 "action.custom_shortcut" = "Custom Shortcut";
 "action.focus_input" = "Focus Input Field";
+"action.start_companion_remote" = "Start Phone & Watch";
+"action.stop_companion_remote" = "Stop Phone & Watch";
 "action.open_custom_application" = "Open Custom App";
 "action.toggle_long_recording" = "Toggle Continuous Recording";
 "action.open_remote_mic" = "Open SayAll";
@@ -697,8 +699,8 @@
 "about.preferences.show_status_bar_icon_help" = "If both the Dock and menu bar icons are off, open SayAll again to show Settings";
 "about.preferences.app_icon" = "App Icon";
 "about.preferences.app_icon_help" = "Choose the icon shown in the Dock, app switcher, and Settings";
-"about.preferences.app_icon_standard" = "Classic Duck";
-"about.preferences.app_icon_faceted_duck" = "Faceted Duck";
+"about.preferences.app_icon_standard" = "Blue Microphone";
+"about.preferences.app_icon_faceted_duck" = "Teal Microphone";
 "about.preferences.language" = "App Language";
 "about.page.hero_subtitle" = "Version, preferences, and support for your wireless voice workspace";
 "about.page.hero_description" = "Turn your remote into an always-ready voice and shortcut controller for your Mac.";
@@ -1722,3 +1724,5 @@
 "voice_silence_notice.title" = "Still recording";
 
 "voice_silence_notice.text" = "No sound for %d seconds. Press the voice key once to stop.";
+
+"menu.phone_watch_remote" = "Phone & Watch Remote…";

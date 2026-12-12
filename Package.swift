@@ -697,12 +697,21 @@ let package = Package(
     targets: packageTargets + [
         .executableTarget(
             name: "RemoteMic",
-            dependencies: remoteMicDependencies,
+            dependencies: remoteMicDependencies + ["SayAllCompanionHost"],
             path: "Sources/RemoteMic",
             swiftSettings: remoteMicSwiftSettings,
             linkerSettings: remoteMicLinkerSettings + [
                 .linkedFramework("Network"),
             ]
+        ),
+        .target(
+            name: "SayAllCompanionHost",
+            path: "CompanionControl",
+            exclude: [
+                "Mac/Info.plist", "Package.swift", "Phone", "README.md",
+                "SayAllControl.xcodeproj", "Shared/LiveDictation.swift", "Tests", "Watch",
+            ],
+            sources: ["Mac", "Shared"]
         ),
         .target(
             name: "AudioExceptionGuard",

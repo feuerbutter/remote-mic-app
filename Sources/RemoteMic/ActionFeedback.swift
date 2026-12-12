@@ -36,6 +36,7 @@ enum ActionFeedbackFailureKind: String, CaseIterable, Hashable, Sendable {
 
 enum ActionFeedbackResult: Equatable, Sendable {
     case success
+    case skippedSelfFocus
     case cancelled
     case timedOut
     case failure(ActionFeedbackFailureKind)
@@ -44,6 +45,7 @@ enum ActionFeedbackResult: Equatable, Sendable {
     var category: String {
         switch self {
         case .success: return "success"
+        case .skippedSelfFocus: return "skipped_self_frontmost"
         case .cancelled: return "cancelled"
         case .timedOut: return "timed_out"
         case let .failure(kind): return kind.rawValue
@@ -324,6 +326,9 @@ final class ActionFeedbackCenter: ObservableObject {
         var state = "ignored"
 
         switch event.result {
+        case .skippedSelfFocus:
+            state = "skipped"
+
         case .cancelled:
             state = "cancelled"
 

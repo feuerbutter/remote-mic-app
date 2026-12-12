@@ -9,6 +9,7 @@
 | [安装器隐私政策同意](./installer-privacy-consent/) | 自动化完成，等待真实安装器验收 | 安装 PKG 增加系统许可页，正文与官网政策逐字同步；必须完成系统许可确认才能继续，返回或关闭安装器会中止安装。 |
 | [加密诊断日志](./encrypted-diagnostic-logs/) | 候选代码完成，等待受控 Sentry/私钥验收 | 本地 `.rmlog` 使用公钥包裹的 AES-GCM 加密；用户主动发送时，Sentry 只接收公开白名单事件和可选私有 provider 的类型化安全事件。 |
 | [关于页版本中心](./about-update-center/) | 验证中 | 集中展示版本、更新内容、版本历史与正式/预发布更新通道。 |
+| [SayAll Control](./companion-control/PRODUCT_SPEC.md) | 独立 App 候选，等待真机验收 | 通过 iPhone 和配对的 Apple Watch 在局域网操作 Mac，支持滚动、翻页、应用切换和听写文字插入。 |
 | [Apple Watch 直连遥控与收音](./apple-watch-direct-remote/) | 候选代码完成，等待真机验收 | Mac 提供独立 Watch 入口，并复用按需开启的附近连接、现有按键映射与移动语音链路。 |
 | [Mac 麦克风语音输入](./mac-microphone-input/PRODUCT_SPEC.md) | 本地候选，等待真实音频与输入工具验收 | 连接页、菜单栏和快捷键显式启停同一会话；下拉框只列可用物理输入，选择后同步系统默认输入；按钮和菜单使用设备名；复用当前虚拟麦克风。 |
 | [常用 macOS 快捷键](./common-mac-shortcuts/) | 已完成 | 常用固定快捷键与无线麦标准退出、关窗行为。 |

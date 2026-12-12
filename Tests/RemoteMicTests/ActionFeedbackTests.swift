@@ -69,6 +69,32 @@ struct ActionFeedbackCenterTests {
         )
     }
 
+    @Test func focusButtonSkipsOnlySayAllAndKeepsRealFailuresVisible() throws {
+        // A standalone SwiftPM test host can have PID -1 in NSRunningApplication
+        // until AppKit registers it. Never run the self-focus case with that PID.
+        _ = NSApplication.shared
+        let target = NSRunningApplication.current
+        try #require(target.processIdentifier == ProcessInfo.processInfo.processIdentifier)
+        let (localization, defaults, name) = try makeLocalization()
+        defer { defaults.removePersistentDomain(forName: name) }
+        var logs: [String] = []
+        let center = makeCenter(logs: { logs.append($0) })
+        let strings = ActionFeedbackStrings(localization: localization)
+        let report: (ActionFeedbackResult) -> Void = { result in
+            center.record(event(actionID: "focusInput", result: result), strings: strings)
+        }
+        #expect(KeyboardInjector.focusForButton(
+            accessibilityTrusted: { true }, frontmostApplication: { target }, completion: report
+        ))
+        #expect(center.presentation == nil)
+        #expect(logs.filter { $0.contains("result=skipped_self_frontmost") }.count == 1)
+        #expect(!KeyboardInjector.focusForButton(
+            accessibilityTrusted: { true }, frontmostApplication: { nil }, completion: report
+        ))
+        #expect(center.presentation?.kind == .failure)
+        center.dismiss()
+    }
+
     @Test func successUsesStandardTipBubbleTitle() throws {
         let (localization, defaults, name) = try makeLocalization()
         defer { defaults.removePersistentDomain(forName: name) }

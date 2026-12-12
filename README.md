@@ -2,6 +2,9 @@
 
 [English](README.en.md)
 
+> **非官方遥控分支 · 2026-12-12**
+> 本分支基于 [HD838A/remote-mic-app](https://github.com/HD838A/remote-mic-app/tree/4e4b22ff46d1fdf49decaa7e4bba40091817982d)，将独立开发的 iPhone 和 Apple Watch 遥控端接入 Mac 主程序，增加 RC003 电源键操作和听写路由，改进手机后台中继，并使用麦克风图标。请先阅读[构建与配对说明](CompanionControl/README.md)。下方的官方下载、支持和服务属于上游项目，不包含本分支修改。
+
 [官网](https://sayall.app/) · [配置教程](https://sayall.app/tutorial/) · [微博](https://weibo.com/getSayAll)
 
 <p>

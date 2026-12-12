@@ -4,6 +4,8 @@ import Combine
 import CoreAudio
 import CoreBluetooth
 import Foundation
+import IOKit
+import SayAllCompanionHost
 import SayAllMacRemoteCore
 
 enum MobileVoiceSource: Equatable {
@@ -368,6 +370,28 @@ struct MobileRemoteButtonObservation: Equatable {
 private struct ManagedDefaultInputTransition {
     let virtualUID: String
     let fallbackUID: String
+
+    private static let virtualKey = "managedDefaultInputVirtualUID"
+    private static let fallbackKey = "managedDefaultInputFallbackUID"
+
+    static func persist(_ transition: ManagedDefaultInputTransition?) {
+        let defaults = UserDefaults.standard
+        if let transition {
+            defaults.set(transition.virtualUID, forKey: virtualKey)
+            defaults.set(transition.fallbackUID, forKey: fallbackKey)
+        } else {
+            defaults.removeObject(forKey: virtualKey)
+            defaults.removeObject(forKey: fallbackKey)
+        }
+    }
+
+    static func loadPersisted() -> ManagedDefaultInputTransition? {
+        let defaults = UserDefaults.standard
+        guard let virtualUID = defaults.string(forKey: virtualKey), !virtualUID.isEmpty,
+              let fallbackUID = defaults.string(forKey: fallbackKey), !fallbackUID.isEmpty
+        else { return nil }
+        return ManagedDefaultInputTransition(virtualUID: virtualUID, fallbackUID: fallbackUID)
+    }
 }
 
 enum BluetoothVoiceStopPolicy {
@@ -1089,7 +1113,9 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         destinationReadiness: { [weak self] completion in
             self?.voiceInputDestinationCoordinator.waitUntilReady(completion: completion) ?? .immediate
         },
-        setFunctionKeyPressed: { KeyboardInjector.setFunctionKeyPressed($0) },
+        setFunctionKeyPressed: { [weak self] isPressed in
+            self?.postVoiceTapTrigger(isPressed: isPressed) ?? KeyboardInjector.setFunctionKeyPressed(isPressed)
+        },
         enqueueAudio: { [weak self] samples in
             self?.enqueueVoiceFnTapAudio(samples)
         },
@@ -1190,6 +1216,22 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     private var longRecordingGeneration: UInt64 = 0
     private var longRecordingOpenTimer: DispatchSourceTimer?
     private var longRecordingCloseTimer: DispatchSourceTimer?
+    // Toggle-latch dictation: the first remote voice press starts dictation, the host keeps
+    // re-opening the remote microphone after the physical release, and the next voice press stops.
+    private var voiceLatchActive = false
+    private var voiceLatchKeyHeld = false
+    private var voiceLatchStartedAt: Date?
+    private var voiceLatchEndedAt: Date?
+    private var voiceLatchReopenAttempts = 0
+    private var voiceLatchReopenTimer: DispatchSourceTimer?
+    private var voiceLatchMaxTimer: DispatchSourceTimer?
+    private var voiceTapActiveRoute: String?
+    private var voiceTapBuiltInDictation: ForegroundAppDictation?
+    private let voiceLatchMacCapture = MacMicrophoneCapture()
+    private var voiceLatchMacCaptureOperationID: UInt64 = 0
+    private var voiceLatchMacCaptureActive = false
+    private var voiceLatchMacPeakLogged = false
+    private var voiceTapOriginBundleID: String?
     private var phoneApprovalAlert: NSAlert?
     private var webApprovalAlert: NSAlert?
     private var webRemoteSessionGeneration: UInt64 = 0
@@ -1404,7 +1446,14 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     private var pendingVirtualAudioRelease: (generation: UInt64, reason: String)?
     private var idleVirtualAudioReleaseWorkItem: DispatchWorkItem?
     private var systemAudioSuspensionState = SystemAudioSuspensionState()
-    private var managedDefaultInputTransition: ManagedDefaultInputTransition?
+    private var managedDefaultInputTransition: ManagedDefaultInputTransition? {
+        didSet {
+            // Persist so a fallback applied while quitting is undone on the next launch.
+            guard !suppressManagedDefaultInputPersistence else { return }
+            ManagedDefaultInputTransition.persist(managedDefaultInputTransition)
+        }
+    }
+    private var suppressManagedDefaultInputPersistence = false
     private lazy var audioHardwareListener: AudioObjectPropertyListenerBlock = { [weak self] count, addresses in
         let properties = Self.audioHardwarePropertyNames(count: count, addresses: addresses)
         self?.scheduleAudioRecovery(reason: "hardware_change", details: "properties=\(properties)")
@@ -1999,6 +2048,9 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             forInfoDictionaryKey: "CFBundleShortVersionString"
         ) as? String ?? "development"
         AppLogger.shared.write("APP START version=\(version)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.dismissStuckGeminiHeldCardIfPresent(reason: "startup")
+        }
     }
 
     func stop() {
@@ -2132,7 +2184,11 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         virtualAudioReleaseGeneration &+= 1
         pendingVirtualAudioRelease = nil
         cancelIdleVirtualAudioRelease()
+        // Forget the transition in memory only: a fallback applied during shutdown
+        // must still be restored on the next launch.
+        suppressManagedDefaultInputPersistence = true
         managedDefaultInputTransition = nil
+        suppressManagedDefaultInputPersistence = false
         if shouldStopAudioOnPreparationQueue {
             audioPreparationQueue.async { [weak self] in
                 self?.audioOutput.stop()
@@ -2676,6 +2732,10 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
               let profileID,
               profileID == settings.selectedRemoteProfileID
         else { return }
+        if voiceLatchActive {
+            handleLatchedVoicePress(source: "hid_voice_usage")
+            return
+        }
         guard !bluetoothVoiceActive, !isStreaming, !isPlayingTestTone else { return }
         guard !isRemoteConnected(profileID) else { return }
         guard let bridge = selectedBluetoothBridge else {
@@ -7822,6 +7882,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
                 pendingBluetoothVoiceStartIdentifier = nil
                 pendingBluetoothVoiceStopReason = nil
                 cancelPendingBluetoothVoiceAudio(reason: "device_disconnected")
+                resetVoiceLatchState()
                 cancelVoiceSessionWarningTracking()
                 bluetoothVoiceActive = false
                 activeBluetoothVoiceDeviceIdentifier = nil
@@ -7874,6 +7935,18 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     func bluetoothBridgeDidStartVoice(_ bridge: XiaomiBluetoothBridge) {
+        if voiceLatchActive,
+           let latchIdentifier = bridge.deviceIdentifier,
+           latchIdentifier == activeBluetoothVoiceDeviceIdentifier {
+            handleLatchedVoiceStreamStart(bridge)
+            return
+        }
+        if let endedAt = voiceLatchEndedAt,
+           Date().timeIntervalSince(endedAt) < 0.85 {
+            _ = bridge.requestMicrophoneClose()
+            AppLogger.shared.write("VOICE LATCH ignored_trailing_stream_start")
+            return
+        }
         guard let identifier = bridge.deviceIdentifier, let diagnostic = bridge.audioDiagnostics else { return }
         if macMicrophoneState.isActive {
             rejectBluetoothVoice(bridge, diagnostic: diagnostic, reason: "mac_microphone_busy")
@@ -8070,6 +8143,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             AppLogger.shared.write("LONG RECORDING started")
         }
         _ = voiceFnTapSession.startVoice()
+        beginVoiceLatchIfEligible()
         beginVoiceSessionIfNeeded(audioDiagnosticOperationID: diagnostic.operationID)
         if !outputReadyAtStart {
             let configurationTraceID = activeBluetoothVoiceTraceID
@@ -8155,6 +8229,10 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         }
         guard activeBluetoothVoiceDeviceIdentifier == identifier,
               activeBluetoothVoiceDiagnostic === bridge.audioDiagnostics else { return }
+        if voiceLatchActive, pendingBluetoothVoiceStartIdentifier != identifier {
+            handleLatchedVoiceStreamStop(bridge, reason: reason)
+            return
+        }
         if pendingBluetoothVoiceStartIdentifier == identifier {
             pendingBluetoothVoiceStopReason = reason
             bluetoothVoiceStartupQueueOwner = identifier
@@ -8168,6 +8246,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private func finishBluetoothVoice(_ bridge: XiaomiBluetoothBridge, reason: BluetoothVoiceStopReason?) {
+        resetVoiceLatchState()
         let diagnostic = activeBluetoothVoiceDiagnostic
         activeBluetoothVoiceDiagnostic = nil
         let voiceKeyMode = heldVoiceKeyMode ?? pendingVoiceKeyMode ?? settings.voiceKeyMode
@@ -9633,6 +9712,10 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             return false
         }
 
+        if configured.action == .focusInput {
+            return KeyboardInjector.focusForButton(completion: report)
+        }
+
         if configured.action == .combinationAction {
             if macroFeature.hasLoadedMacroLibrary,
                !macroFeature.hasMacro(id: configured.macroID) {
@@ -9718,17 +9801,11 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             report(
                 success
                     ? .success
-                    : self.actionFeedbackFailure(
-                        for: configured,
-                        elapsedMilliseconds: elapsedMilliseconds()
-                    )
+                    : self.actionFeedbackFailure(for: configured)
             )
         }
         guard handled else {
-            report(actionFeedbackFailure(
-                for: configured,
-                elapsedMilliseconds: elapsedMilliseconds()
-            ))
+            report(actionFeedbackFailure(for: configured))
             if let requestID {
                 voiceInputDestinationCoordinator.cancel(
                     requestID: requestID,
@@ -9808,20 +9885,12 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         return handlers
     }
 
-    private func actionFeedbackFailure(
-        for configured: ConfiguredButtonAction,
-        elapsedMilliseconds: Int
-    ) -> ActionFeedbackResult {
-        if configured.action == .focusInput, elapsedMilliseconds >= 9_000 {
-            return .timedOut
-        }
+    private func actionFeedbackFailure(for configured: ConfiguredButtonAction) -> ActionFeedbackResult {
         switch configured.action {
         case .customShortcut:
             return .failure(.shortcutNotDelivered)
         case .openCustomApplication:
             return .failure(.targetUnavailable)
-        case .focusInput:
-            return .failure(.executionFailed)
         case .pageUp, .pageDown, .pageUpHalf, .pageDownHalf,
              .scrollToTop, .scrollToBottom:
             return .failure(.executionFailed)
@@ -9966,6 +10035,11 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
 
     @discardableResult
     private func performInternalAction(_ action: ButtonAction, source: String = "host_action") -> Bool {
+        if action == .startCompanionRemote || action == .stopCompanionRemote {
+            guard let onCompanionPower else { return false }
+            onCompanionPower(action == .startCompanionRemote)
+            return true
+        }
         if action == .openCommonPhrases {
             cancelPendingCommonPhraseButtonActions()
             return membershipFeature.openCommonPhrases(source: source)
@@ -10405,6 +10479,30 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         )
     }
 
+    var onCompanionPower: ((Bool) -> Void)?
+    private var companionInput = CompanionInputRoute()
+    private var companionDictationActive = false
+
+    func setCompanionPowerInput(_ enabled: Bool) -> Bool {
+        let result = companionInput.setEnabled(enabled, lastInput: settings.lastUserSelectedInputDeviceUID)
+        if result && enabled {
+            // The explicit Power session supersedes any pending idle/wake restoration.
+            managedDefaultInputTransition = nil
+        }
+        return result
+    }
+
+    func setCompanionDictationActive(_ active: Bool) {
+        guard companionDictationActive != active else { return }
+        companionDictationActive = active
+        if active {
+            cancelIdleVirtualAudioRelease()
+            cancelVirtualAudioReleaseIfPending(trigger: "companion_dictation")
+        } else if started {
+            scheduleIdleVirtualAudioRelease()
+        }
+    }
+
     private func cancelIdleVirtualAudioRelease() {
         idleVirtualAudioReleaseWorkItem?.cancel()
         idleVirtualAudioReleaseWorkItem = nil
@@ -10477,7 +10575,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             readyBluetoothBridgeCount: readyBluetoothBridgeCount,
             bluetoothVoiceActive: bluetoothVoiceActive,
             mobileVoiceActive: macMicrophoneEnabled || activeMobileVoiceSource != nil ||
-                !appleRemoteVoiceDevices.isEmpty || appleRemoteVoiceStopping,
+                companionDictationActive || !appleRemoteVoiceDevices.isEmpty || appleRemoteVoiceStopping,
             testToneActive: isPlayingTestTone,
             systemSuspended: systemAudioSuspensionState.isSuspended,
             idleBridgeReleaseDue: allowingIdleBridgeRelease,
@@ -10486,7 +10584,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private var hasActiveVirtualAudioSource: Bool {
-        bluetoothVoiceActive || activeMobileVoiceSource != nil ||
+        bluetoothVoiceActive || activeMobileVoiceSource != nil || companionDictationActive ||
             !appleRemoteVoiceDevices.isEmpty || appleRemoteVoiceStopping || isPlayingTestTone
     }
 
@@ -10617,6 +10715,8 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private func switchDefaultInputToFallbackIfNeeded(reason: String) {
+        // The idle audio engine can still sleep. Keep the route for the next phone/Watch command.
+        guard !companionInput.isActive else { return }
         guard !macMicrophoneState.isActive else { return }
         guard managedDefaultInputTransition == nil else { return }
         let selectedUID = settings.selectedAudioDeviceUID
@@ -10679,7 +10779,15 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private func restoreManagedDefaultInputIfAppropriate(reason: String) {
+        guard !companionInput.isActive else { return }
         guard !macMicrophoneState.isActive else { return }
+        if managedDefaultInputTransition == nil,
+           let persisted = ManagedDefaultInputTransition.loadPersisted() {
+            managedDefaultInputTransition = persisted
+            AppLogger.shared.write(
+                "AUDIO DEFAULT_INPUT persisted_transition_loaded reason=\(reason)"
+            )
+        }
         guard let transition = managedDefaultInputTransition else { return }
         let currentDefault = CoreAudioDeviceCatalog.defaultInputDevice()
         guard DefaultInputFallbackPolicy.shouldRestoreVirtualInput(
@@ -12266,4 +12374,666 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         )
     }
     #endif
+}
+
+// MARK: - Multi-App Toggle-Latch Dictation (Codex, Gemini, Claude, Antigravity, WeChat)
+//
+// 1. Codex (`com.openai.codex`) frontmost -> `⌘⇧D` (`composer.toggleDictation`).
+// 2. Other apps (`WeChat`, `Gemini`, `Antigravity`, `Claude`, etc.):
+//    - Built-in Antigravity or Claude composer dictation when available.
+//    - Per-app override via `voicePerAppShortcuts` UserDefaults if configured.
+//    - Codex OS-Global Dictation (`⌃⇧D`) if `/tmp/codex-global-dictation-window.lock` exists
+//      (or `voiceGlobalEngine == "codex"`).
+//    - Gemini Stream-to-Cursor / Speak-to-Window (`fn fn` double-tap to start sticky mode,
+//      `fn` single-tap to submit/stop) when `GeminiAppLauncher` is running.
+//    - Standard `Fn` tap fallback for macOS System Dictation.
+// 3. Hybrid Mic Latch:
+//    - Holding (>= 0.85s) streams from the Xiaomi remote's mic and stops on release.
+//    - Tapping (< 0.85s) latches dictation ON: uses ATVV hands-free open if supported by
+//      firmware, otherwise bridges the Mac's physical microphone into `SayAll` until tap #2.
+extension BridgeAppModel {
+    static let voiceToggleLatchDefaultsKey = "voiceToggleLatchEnabled"
+    private static let voiceLatchMaximumSeconds: TimeInterval = 600
+    private static let voiceLatchHoldThresholdSeconds: TimeInterval = 0.85
+    private static let voiceLatchFirstPressGuardSeconds: TimeInterval = 0.7
+
+    private static let codexToggleDictationShortcut = CustomKeyboardShortcut(
+        keyCode: 2, // ANSI 'D'
+        modifierFlags: [.command, .shift],
+        keyLabel: "D"
+    )
+
+    private static let codexGlobalDictationShortcut = CustomKeyboardShortcut(
+        keyCode: 2, // ANSI 'D'
+        modifierFlags: [.control, .shift],
+        keyLabel: "D"
+    )
+
+    private var isVoiceToggleLatchEnabled: Bool {
+        UserDefaults.standard.bool(forKey: Self.voiceToggleLatchDefaultsKey)
+    }
+
+    private func resolveVoiceTapRoute(frontmost app: NSRunningApplication?) -> String {
+        let frontmostBundle = app?.bundleIdentifier ?? ""
+        if let dict = UserDefaults.standard.dictionary(forKey: "voicePerAppShortcuts"),
+           dict[frontmostBundle] != nil {
+            return "custom:\(frontmostBundle)"
+        }
+        if frontmostBundle == PresetApplication.codex.bundleIdentifier {
+            return "codex_in_app"
+        }
+        if let app, let dictation = ForegroundAppDictation.available(
+            in: app, syntheticEventMarker: KeyboardInjector.syntheticEventMarker
+        ) {
+            voiceTapBuiltInDictation = dictation
+            return dictation.logName
+        }
+        let enginePref = UserDefaults.standard.string(forKey: "voiceGlobalEngine") ?? "auto"
+        if enginePref == "codex" || (
+            enginePref == "auto" &&
+            FileManager.default.fileExists(atPath: "/tmp/codex-global-dictation-window.lock")
+        ) {
+            return "codex_global"
+        }
+        let geminiLauncherRunning = !NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.google.GeminiMacOS.launcher"
+        ).isEmpty || !NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.google.GeminiMacOS"
+        ).isEmpty
+        if enginePref == "gemini" || (enginePref == "auto" && geminiLauncherRunning) {
+            return "gemini_stc"
+        }
+        return "fn"
+    }
+
+    private static let voiceTriggerQueue = DispatchQueue(
+        label: "SayAll.voiceTrigger",
+        qos: .userInteractive
+    )
+
+    private func postDoubleTapFn() -> Bool {
+        guard KeyboardInjector.setFunctionKeyPressed(true) else { return false }
+        Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.035) {
+            _ = KeyboardInjector.setFunctionKeyPressed(false)
+        }
+        Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.095) {
+            _ = KeyboardInjector.setFunctionKeyPressed(true)
+        }
+        Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.130) {
+            _ = KeyboardInjector.setFunctionKeyPressed(false)
+        }
+        return true
+    }
+
+    private func postSingleQuickTapFn() -> Bool {
+        guard KeyboardInjector.setFunctionKeyPressed(true) else { return false }
+        Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.040) {
+            _ = KeyboardInjector.setFunctionKeyPressed(false)
+        }
+        return true
+    }
+
+    fileprivate func postVoiceTapTrigger(isPressed: Bool) -> Bool {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostBundle = frontmost?.bundleIdentifier ?? ""
+        let route: String
+        if let active = voiceTapActiveRoute {
+            route = active
+        } else {
+            voiceTapBuiltInDictation = nil
+            let resolved = resolveVoiceTapRoute(frontmost: frontmost)
+            voiceTapActiveRoute = resolved
+            route = resolved
+        }
+
+        let clearRouteIfStopping = { [weak self] in
+            guard let self else { return }
+            switch self.voiceFnTapSession.phase {
+            case .stopping, .idle:
+                self.voiceTapActiveRoute = nil
+                self.voiceTapBuiltInDictation = nil
+            default:
+                break
+            }
+        }
+
+        if let dictation = voiceTapBuiltInDictation {
+            guard isPressed else {
+                clearRouteIfStopping()
+                return true
+            }
+            let sent = dictation.toggle()
+            AppLogger.shared.write("VOICE LATCH trigger route=\(route) sent=\(sent) phase=\(voiceFnTapSession.phase)")
+            return sent
+        }
+
+        if route.hasPrefix("custom:") {
+            let bundle = String(route.dropFirst("custom:".count))
+            if isPressed,
+               let dict = UserDefaults.standard.dictionary(forKey: "voicePerAppShortcuts")?[bundle] as? [String: Any],
+               let keyCode = dict["keyCode"] as? Int,
+               let mods = dict["modifiers"] as? UInt {
+                let sc = CustomKeyboardShortcut(
+                    keyCode: UInt16(keyCode),
+                    modifierFlags: NSEvent.ModifierFlags(rawValue: mods),
+                    keyLabel: ""
+                )
+                let sent = KeyboardInjector.send(.customShortcut, shortcut: sc)
+                AppLogger.shared.write("VOICE LATCH trigger route=custom sent=\(sent)")
+                return sent
+            }
+            if !isPressed { clearRouteIfStopping() }
+            return true
+        }
+
+        switch route {
+        case "codex_in_app":
+            if isPressed {
+                let sent = KeyboardInjector.send(.customShortcut, shortcut: Self.codexToggleDictationShortcut)
+                AppLogger.shared.write(
+                    "VOICE LATCH trigger route=codex_in_app key=Cmd+Shift+D sent=\(sent) phase=\(voiceFnTapSession.phase)"
+                )
+                return sent
+            } else {
+                clearRouteIfStopping()
+                return true
+            }
+
+        case "codex_global":
+            if isPressed {
+                let sent = KeyboardInjector.send(.customShortcut, shortcut: Self.codexGlobalDictationShortcut)
+                AppLogger.shared.write(
+                    "VOICE LATCH trigger route=codex_global key=Ctrl+Shift+D sent=\(sent) phase=\(voiceFnTapSession.phase)"
+                )
+                return sent
+            } else {
+                clearRouteIfStopping()
+                return true
+            }
+
+        case "gemini_stc":
+            if isPressed {
+                let isStarting: Bool
+                if case .starting = voiceFnTapSession.phase {
+                    isStarting = true
+                } else {
+                    isStarting = false
+                }
+                if isStarting {
+                    voiceTapOriginBundleID = frontmostBundle
+                    if Self.floatingGeminiOverlayBounds() != nil {
+                        dismissGeminiOverlayWindow(reason: "pre_start")
+                        Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.19) { [weak self] in
+                            let delayedSent = self?.postDoubleTapFn() ?? false
+                            AppLogger.shared.write(
+                                "VOICE LATCH trigger route=gemini_stc gesture=fn_double_tap_after_dismiss sent=\(delayedSent)"
+                            )
+                        }
+                        return true
+                    }
+                }
+                let sent = isStarting ? postDoubleTapFn() : postSingleQuickTapFn()
+                AppLogger.shared.write(
+                    "VOICE LATCH trigger route=gemini_stc gesture=\(isStarting ? "fn_double_tap" : "fn_single_tap") sent=\(sent)"
+                )
+                if !isStarting {
+                    let targetBundle = voiceTapOriginBundleID ?? frontmostBundle
+                    scheduleGeminiHeldResultAutoDismiss(targetBundleID: targetBundle)
+                }
+                return sent
+            } else {
+                clearRouteIfStopping()
+                return true
+            }
+
+        default:
+            if !isPressed { clearRouteIfStopping() }
+            return KeyboardInjector.setFunctionKeyPressed(isPressed)
+        }
+    }
+
+    fileprivate func beginVoiceLatchIfEligible() {
+        voiceTapActiveRoute = nil
+        voiceTapBuiltInDictation = nil
+        guard isVoiceToggleLatchEnabled,
+              !voiceLatchActive,
+              settings.voiceFnTapModeEnabled,
+              voiceFnTapSession.isEnabled,
+              !longRecordingRequested
+        else { return }
+        voiceLatchActive = true
+        voiceLatchKeyHeld = true
+        voiceLatchReopenAttempts = 0
+        voiceLatchStartedAt = Date()
+        voiceLatchMaxTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + Self.voiceLatchMaximumSeconds)
+        timer.setEventHandler { [weak self] in
+            guard let self, self.voiceLatchActive else { return }
+            AppLogger.shared.write("VOICE LATCH max_duration_reached ending=true")
+            self.endVoiceLatch(reason: "max_duration")
+        }
+        voiceLatchMaxTimer = timer
+        timer.resume()
+        AppLogger.shared.write("VOICE LATCH begin result=latched")
+    }
+
+    fileprivate func resetVoiceLatchState() {
+        voiceLatchReopenTimer?.cancel()
+        voiceLatchReopenTimer = nil
+        voiceLatchMaxTimer?.cancel()
+        voiceLatchMaxTimer = nil
+        if voiceLatchMacCaptureActive {
+            voiceLatchMacCaptureActive = false
+            voiceLatchMacCapture.stop {}
+        }
+        if voiceLatchActive { AppLogger.shared.write("VOICE LATCH reset") }
+        voiceLatchActive = false
+        voiceLatchKeyHeld = false
+        voiceLatchStartedAt = nil
+        voiceLatchReopenAttempts = 0
+    }
+
+    private var voiceLatchBridge: XiaomiBluetoothBridge? {
+        guard let identifier = activeBluetoothVoiceDeviceIdentifier else { return selectedBluetoothBridge }
+        return bluetoothBridges.values.first { $0.deviceIdentifier == identifier } ?? selectedBluetoothBridge
+    }
+
+    /// The remote released the physical key (or its firmware timed the stream out).
+    fileprivate func handleLatchedVoiceStreamStop(
+        _ bridge: XiaomiBluetoothBridge, reason: BluetoothVoiceStopReason
+    ) {
+        voiceLatchKeyHeld = false
+        let heldDuration = voiceLatchStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        if heldDuration >= Self.voiceLatchHoldThresholdSeconds {
+            AppLogger.shared.write(
+                String(format: "VOICE LATCH hold_released duration_s=%.2f action=stop_dictation", heldDuration)
+            )
+            endVoiceLatch(reason: "hold_release", isSecondPress: false)
+            return
+        }
+        AppLogger.shared.write(
+            String(format: "VOICE LATCH tap_released duration_s=%.2f action=bridge_mac_microphone", heldDuration)
+        )
+        startLatchedMacMicrophoneCapture()
+    }
+
+    private static func isMacClamshellClosed() -> Bool {
+        let rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard rootDomain != 0 else { return false }
+        defer { IOObjectRelease(rootDomain) }
+        guard let prop = IORegistryEntryCreateCFProperty(
+            rootDomain,
+            "AppleClamshellState" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() as? Bool else {
+            return false
+        }
+        return prop
+    }
+
+    private func resolveLatchedMacInputDevice() -> AudioDeviceInfo? {
+        let clamshellClosed = Self.isMacClamshellClosed()
+        let allInputs = CoreAudioDeviceCatalog.inputDevices().filter {
+            !$0.uid.contains("MiRemoteV") && !$0.name.contains("SayAll") && !$0.name.contains("BlackHole")
+        }
+        let externalInputs = allInputs.filter {
+            $0.uid != "BuiltInMicrophoneDevice" &&
+                !$0.name.localizedCaseInsensitiveContains("MacBook")
+        }.sorted { lhs, rhs in
+            // Prefer an iPhone Continuity Camera microphone when one is present.
+            let lhsPhone = lhs.name.localizedCaseInsensitiveContains("iPhone")
+            let rhsPhone = rhs.name.localizedCaseInsensitiveContains("iPhone")
+            return lhsPhone && !rhsPhone
+        }
+
+        // On Apple Silicon MacBooks, closing the lid hardware-disconnects BuiltInMicrophoneDevice (all-zero PCM).
+        if clamshellClosed {
+            if let external = externalInputs.first {
+                AppLogger.shared.write(
+                    "VOICE LATCH mac_mic_clamshell_reroute lid_closed=true selected_external=true"
+                )
+                return external
+            }
+            AppLogger.shared.write(
+                "VOICE LATCH mac_mic_clamshell_muted lid_closed=true external_mic=none note=open_lid_or_connect_mic"
+            )
+        }
+
+        let preferredUID = settings.macMicrophoneInputUID
+        if !preferredUID.isEmpty,
+           let preferred = allInputs.first(where: { $0.uid == preferredUID }) {
+            return preferred
+        }
+        if let firstModelDevice = macMicrophoneDevices.first {
+            return firstModelDevice
+        }
+        return allInputs.first(where: { $0.name.localizedCaseInsensitiveContains("MacBook") }) ?? allInputs.first
+    }
+
+    private func startLatchedMacMicrophoneCapture() {
+        guard voiceLatchActive, !voiceLatchMacCaptureActive else { return }
+        let beginCapture: () -> Void = { [weak self] in
+            guard let self, self.voiceLatchActive, !self.voiceLatchMacCaptureActive else { return }
+            guard let input = self.resolveLatchedMacInputDevice() else {
+                AppLogger.shared.write("VOICE LATCH mac_mic_unavailable")
+                return
+            }
+            self.voiceLatchMacCaptureOperationID &+= 1
+            let opID = self.voiceLatchMacCaptureOperationID
+            self.voiceLatchMacCaptureActive = true
+            self.voiceLatchMacPeakLogged = false
+            AppLogger.shared.write(
+                "VOICE LATCH mac_mic_starting operation_id=\(opID) backend=avcapture"
+            )
+            self.voiceLatchMacCapture.start(
+                input: input,
+                operationID: opID,
+                preferAVCapture: true,
+                onSamples: { [weak self] samples in
+                    let deliver = {
+                        guard let self, self.voiceLatchActive, self.voiceLatchMacCaptureActive else { return }
+                        if !self.voiceLatchMacPeakLogged {
+                            let peak = samples.reduce(Int32(0)) { max($0, abs(Int32($1))) }
+                            if peak > 0 {
+                                self.voiceLatchMacPeakLogged = true
+                                AppLogger.shared.write(
+                                    "VOICE LATCH mac_mic_audio_active operation_id=\(opID) batch_samples=\(samples.count) peak=\(peak)"
+                                )
+                            }
+                        }
+                        _ = self.voiceFnTapSession.receive(samples)
+                    }
+                    if Thread.isMainThread {
+                        deliver()
+                    } else {
+                        DispatchQueue.main.async(execute: deliver)
+                    }
+                },
+                onFailure: { [weak self] failure in
+                    AppLogger.shared.write("VOICE LATCH mac_mic_failed reason=\(failure.rawValue)")
+                    self?.voiceLatchMacCaptureActive = false
+                },
+                completion: { failure in
+                    if let failure {
+                        AppLogger.shared.write("VOICE LATCH mac_mic_start_error reason=\(failure.rawValue)")
+                    } else {
+                        AppLogger.shared.write("VOICE LATCH mac_mic_running operation_id=\(opID)")
+                    }
+                }
+            )
+        }
+
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            beginCapture()
+        case .notDetermined:
+            AppLogger.shared.write("VOICE LATCH mac_mic_permission_request")
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                DispatchQueue.main.async {
+                    if granted {
+                        beginCapture()
+                    } else {
+                        AppLogger.shared.write("VOICE LATCH mac_mic_permission_denied")
+                    }
+                }
+            }
+        default:
+            AppLogger.shared.write("VOICE LATCH mac_mic_permission_not_granted")
+        }
+    }
+
+    /// Called for a STREAM_START while latched (a second press).
+    fileprivate func handleLatchedVoiceStreamStart(_ bridge: XiaomiBluetoothBridge) {
+        if let startedAt = voiceLatchStartedAt,
+           Date().timeIntervalSince(startedAt) < Self.voiceLatchFirstPressGuardSeconds {
+            return
+        }
+        AppLogger.shared.write("VOICE LATCH second_press source=atvv_stream_start")
+        endVoiceLatch(reason: "second_press_stream_start", isSecondPress: true)
+    }
+
+    /// The voice button was pressed again while latched.
+    fileprivate func handleLatchedVoicePress(source: String) {
+        if voiceLatchKeyHeld {
+            return
+        }
+        if let startedAt = voiceLatchStartedAt,
+           Date().timeIntervalSince(startedAt) < Self.voiceLatchFirstPressGuardSeconds {
+            return
+        }
+        AppLogger.shared.write("VOICE LATCH second_press source=\(source)")
+        endVoiceLatch(reason: "second_press_\(source)", isSecondPress: true)
+    }
+
+    fileprivate func endVoiceLatch(reason: String, isSecondPress: Bool = false) {
+        guard voiceLatchActive else { return }
+        if isSecondPress {
+            voiceLatchEndedAt = Date()
+        }
+        let bridge = voiceLatchBridge
+        let wasCapturingMacMic = voiceLatchMacCaptureActive
+        voiceLatchMacCaptureActive = false
+        resetVoiceLatchState()
+
+        let finalizeStop = { [weak self, weak bridge] in
+            guard let self else { return }
+            guard let bridge else {
+                AppLogger.shared.write("VOICE LATCH end reason=\(reason) result=no_bridge")
+                return
+            }
+            let closeWritten = bridge.requestMicrophoneClose()
+            AppLogger.shared.write(
+                "VOICE LATCH end reason=\(reason) close_written=\(closeWritten)"
+            )
+            self.finishBluetoothVoice(bridge, reason: .remoteRelease)
+        }
+
+        if wasCapturingMacMic {
+            voiceLatchMacCapture.stop {
+                DispatchQueue.main.async(execute: finalizeStop)
+            }
+        } else {
+            finalizeStop()
+        }
+    }
+
+    // MARK: - Gemini Speak-to-Window Overlay Detection & Auto-Dismiss
+    //
+    // In non-AX text inputs like WeChat (`noFocusedElement`), Gemini's `StreamToCursorCoordinator`
+    // automatically pastes the transcription ("pasted anyway and holding response") and then leaves
+    // its floating `StreamToCursorWindow` (`kCGWindowLayer == 3`, ~400x180) open in `holdingUnusedResult`.
+    // While that card remains open, `GeminiAppLauncher` routes subsequent `Fn` presses as `Submit`
+    // instead of `Start`, blocking all new dictations until dismissed.
+
+    private static func geminiProcessIdentifier() -> pid_t? {
+        NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.google.GeminiMacOS"
+        ).first?.processIdentifier
+    }
+
+    private static func floatingGeminiOverlayBounds() -> CGRect? {
+        guard let geminiPID = geminiProcessIdentifier() else { return nil }
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return nil
+        }
+        for info in windowList {
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  ownerPID == geminiPID,
+                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  layer == 3,
+                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary
+            else { continue }
+            var rect = CGRect.zero
+            if CGRectMakeWithDictionaryRepresentation(boundsDict, &rect),
+               rect.width > 80, rect.height > 30 {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    private static func findAXButton(
+        in element: AXUIElement,
+        matchingLabels labels: Set<String>,
+        depth: Int = 0
+    ) -> AXUIElement? {
+        guard depth < 28 else { return nil }
+        var roleRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRef) == .success,
+           let role = roleRef as? String,
+           role == kAXButtonRole as String {
+            for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXIdentifierAttribute] {
+                var valRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(element, attr as CFString, &valRef) == .success,
+                   let text = valRef as? String,
+                   labels.contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                    return element
+                }
+            }
+        }
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AXUIElement]
+        else { return nil }
+        for child in children {
+            if let found = findAXButton(in: child, matchingLabels: labels, depth: depth + 1) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private static func topLevelElement(for element: AXUIElement, expectedPID: pid_t) -> AXUIElement? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(element, &pid) == .success, pid == expectedPID else { return nil }
+        var windowRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &windowRef) == .success,
+           let win = windowRef {
+            return (win as! AXUIElement)
+        }
+        var current = element
+        for _ in 0..<16 {
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parent = parentRef
+            else { break }
+            let parentElem = parent as! AXUIElement
+            var roleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(parentElem, kAXRoleAttribute as CFString, &roleRef) == .success,
+               let role = roleRef as? String,
+               role == (kAXApplicationRole as String) {
+                break
+            }
+            current = parentElem
+        }
+        return current
+    }
+
+    private static func findGeminiCancelButton(overlayBounds: CGRect) -> AXUIElement? {
+        guard let geminiPID = geminiProcessIdentifier() else { return nil }
+        let cancelLabels: Set<String> = [
+            "cancel", "取消", "close", "关闭", "stream_to_cursor_cancel"
+        ]
+
+        // 1. Hit-test the floating non-activating NSPanel directly via WindowServer coordinates.
+        let systemWide = AXUIElementCreateSystemWide()
+        let probePoints = [
+            CGPoint(x: overlayBounds.midX, y: overlayBounds.midY),
+            CGPoint(x: overlayBounds.minX + 36, y: overlayBounds.minY + 28),
+            CGPoint(x: overlayBounds.maxX - 36, y: overlayBounds.minY + 28),
+            CGPoint(x: overlayBounds.midX, y: overlayBounds.maxY - 28),
+        ]
+        for pt in probePoints {
+            var hitElement: AXUIElement?
+            if AXUIElementCopyElementAtPosition(systemWide, Float(pt.x), Float(pt.y), &hitElement) == .success,
+               let hitElement,
+               let root = topLevelElement(for: hitElement, expectedPID: geminiPID),
+               let btn = findAXButton(in: root, matchingLabels: cancelLabels) {
+                return btn
+            }
+        }
+
+        // 2. Fallback: walk both kAXChildrenAttribute and kAXWindowsAttribute of Gemini's application element.
+        let appElement = AXUIElementCreateApplication(geminiPID)
+        for rootAttr in [kAXChildrenAttribute, kAXWindowsAttribute] {
+            var listRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElement, rootAttr as CFString, &listRef) == .success,
+               let elements = listRef as? [AXUIElement] {
+                for elem in elements {
+                    if let btn = findAXButton(in: elem, matchingLabels: cancelLabels) {
+                        return btn
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    fileprivate func dismissStuckGeminiHeldCardIfPresent(reason: String) {
+        guard let bounds = Self.floatingGeminiOverlayBounds(), bounds.height >= 115 else { return }
+        dismissGeminiOverlayWindow(reason: reason)
+    }
+
+    fileprivate func dismissGeminiOverlayWindow(reason: String) {
+        guard let bounds = Self.floatingGeminiOverlayBounds() else { return }
+        var axPressed = false
+        if let cancelBtn = Self.findGeminiCancelButton(overlayBounds: bounds) {
+            axPressed = AXUIElementPerformAction(cancelBtn, kAXPressAction as CFString) == .success
+        }
+        AppLogger.shared.write(
+            "VOICE LATCH gemini_overlay_dismiss_attempt reason=\(reason) ax_cancel_pressed=\(axPressed)"
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+            guard Self.floatingGeminiOverlayBounds() != nil else {
+                AppLogger.shared.write("VOICE LATCH gemini_overlay_dismissed via=ax_cancel reason=\(reason)")
+                return
+            }
+            let escSent = KeyboardInjector.send(.escape)
+            AppLogger.shared.write(
+                "VOICE LATCH gemini_overlay_dismissed via=escape_hotkey reason=\(reason) esc_sent=\(escSent)"
+            )
+        }
+    }
+
+    private func scheduleGeminiHeldResultAutoDismiss(targetBundleID: String) {
+        let startedPollingAt = Date()
+
+        func poll(attempt: Int) {
+            guard attempt < 26 else { return } // up to ~5.2s after submit
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self else { return }
+                if self.voiceLatchActive { return }
+
+                let elapsed = Date().timeIntervalSince(startedPollingAt)
+                guard let bounds = Self.floatingGeminiOverlayBounds() else {
+                    if elapsed >= 1.2 {
+                        // The global dictation overlay has already closed.
+                        return
+                    }
+                    poll(attempt: attempt + 1)
+                    return
+                }
+
+                // Gemini's held-result / error card expands to ~400x180 (whereas the listening/transcribing pill is < 100pt tall).
+                if bounds.height >= 115 || elapsed >= 3.4 {
+                    // Wait 0.65s so Gemini finishes its automatic paste + 0.54s clipboard restoration cleanly.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+                        guard let self, !self.voiceLatchActive else { return }
+                        guard Self.floatingGeminiOverlayBounds() != nil else { return }
+                        self.dismissGeminiOverlayWindow(reason: "auto_after_paste:\(targetBundleID)")
+                    }
+                    return
+                }
+
+                poll(attempt: attempt + 1)
+            }
+        }
+
+        poll(attempt: 0)
+    }
 }

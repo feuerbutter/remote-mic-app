@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreBluetooth
 import Darwin
+import SayAllCompanionHost
 import Sparkle
 import SwiftUI
 
@@ -275,6 +276,15 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
     private var statusItemWarningBlinkTimer: Timer?
     private var statusItemWarningBlinkVisible = true
     private var entryPointOperationID: UInt = 0
+    private lazy var companionRemote = CompanionRemoteWindow(
+        syntheticEventMarker: KeyboardInjector.syntheticEventMarker,
+        setPowerInput: { [weak self] enabled in
+            self?.model.setCompanionPowerInput(enabled) ?? false
+        },
+        onDictationActivityChanged: { [weak self] active in
+            self?.model.setCompanionDictationActive(active)
+        }
+    )
     private var statusMenu: NSMenu?
     private var statusMenuOperationID: UInt = 0
     private var activeStatusMenuOperation: (id: UInt, startedAt: TimeInterval, menu: NSMenu)?
@@ -313,6 +323,9 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
     private let macMicrophoneItem = NSMenuItem()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        model.onCompanionPower = { [weak self] enabled in
+            self?.companionRemote.setPower(enabled)
+        }
         AppLogger.shared.write(
             "APP BUILD diagnostic_schema=3 phase=completed result=metadata_observed " +
                 FirstUseDiagnosticSnapshot.buildIdentityFields(Bundle.main.infoDictionary ?? [:])
@@ -413,6 +426,8 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.onCompanionPower = nil
+        companionRemote.stop()
         let accessibilityGranted = KeyboardInjector.isAccessibilityTrusted
         FnKeyDiagnostics.logSnapshot(
             source: "terminate_begin",
@@ -673,6 +688,10 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
         )
     }
 
+    @objc private func showCompanionRemote() {
+        companionRemote.show()
+    }
+
     private func rebuildStatusMenu() {
         statusMenu?.removeItem(connectionItem)
         statusMenu?.removeItem(audioItem)
@@ -682,6 +701,7 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(menuItem("menu.open_settings", action: #selector(showSettingsFromStatusMenu)))
+        menu.addItem(menuItem("menu.phone_watch_remote", action: #selector(showCompanionRemote)))
         menu.addItem(.separator())
         menu.addItem(connectionItem)
         menu.addItem(audioItem)

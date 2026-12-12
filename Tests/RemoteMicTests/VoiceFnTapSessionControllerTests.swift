@@ -176,6 +176,35 @@ struct VoiceFnTapSessionControllerTests {
         #expect(harness.functionKeyEvents.suffix(2) == [true, false])
     }
 
+    @Test func failedStopOnQuitDoesNotRequestHardwareFallback() {
+        let harness = Harness(functionKeyResults: [true, true, false, true])
+        harness.controller.setEnabled(true)
+        harness.startActiveSession()
+
+        harness.controller.shutdown()
+        harness.scheduler.runAll()
+
+        #expect(harness.controller.phase == .idle)
+        #expect(harness.controller.isSuspended)
+        #expect(harness.functionKeyEvents == [true, false, true, false])
+        #expect(harness.failures.isEmpty)
+        #expect(harness.logs.contains { $0.contains("shutdown") && $0.contains("reason=stop_tap_failed") })
+    }
+
+    @Test func failedStopOnReleaseStillRequestsHardwareFallback() {
+        let harness = Harness(functionKeyResults: [true, true, false])
+        harness.controller.setEnabled(true)
+        harness.startActiveSession()
+
+        #expect(harness.controller.stopVoice())
+        harness.completeNextDrain()
+        harness.scheduler.runAll()
+
+        #expect(harness.controller.phase == .idle)
+        #expect(harness.failures == [.stopTapFailed])
+        #expect(!harness.controller.isEnabled)
+    }
+
     @Test func shutdownDuringStopTapDoesNotToggleTheTargetBackOn() {
         let harness = Harness()
         harness.controller.setEnabled(true)

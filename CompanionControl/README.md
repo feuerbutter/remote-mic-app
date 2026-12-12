@@ -1,0 +1,48 @@
+# SayAll Control
+
+The local SayAll Mac build hosts its iPhone and Apple Watch companions under **Phone & Watch Remote** in the SayAll menu bar. The standalone **Control Mac** target also hosts the same remote for development. Swipe the center of the vertical strip to scroll the frontmost Mac window. Tap the top or bottom of the strip for Page Up or Page Down. Turning the Digital Crown also scrolls on Apple Watch, with four scroll units per Crown step.
+
+Tap the overlapping-windows button to open a grid of the other running Mac apps. Tap an icon to activate its app. The grid labels each icon with the app name. Arrow keys use the focused Mac app’s bindings. ✓ sends Return, the delete icon sends Backspace, and **New line** sends Shift+Return in editors such as Codex. The Watch exposes these commands on screen.
+
+## Build and pair
+
+1. Build the local Mac app with the repository's local packaging entry point, then open `SayAllControl.xcodeproj` in Xcode. For physical devices, set your signing team on **Control Phone** and **Control Watch**, then run **Control Phone** on the paired iPhone. The iPhone bundle embeds the Watch app. You can also run **Control Watch** with the paired Watch as the Xcode destination for a development install. If your team needs unique bundle identifiers, update the Watch identifier and its `WKCompanionAppBundleIdentifier` together.
+2. Tap the configured Xiaomi Power button once, or open **Phone & Watch Remote** in the SayAll menu bar and choose **Start remote**. Grant Accessibility to the running SayAll app if prompted.
+3. Join the same local network. In SayAll Control on the iPhone, scan the Mac's QR code or paste the pairing code. Allow Local Network access when prompted. Upgrading from Mac build 496 requires one new scan because it kept the previous key only in memory. On an already paired phone use **Mac connection → Scan QR code**. The Mac can reveal the QR again with **Show pairing code**.
+4. Open **SayAll Control** on Apple Watch. Its commands relay through the paired iPhone via Watch Connectivity. This requires a reachable iPhone with a valid Mac pairing.
+
+The iPhone and Watch targets share the original microphone artwork in the companion asset catalog. Xcode produces the icon sizes for each device.
+
+Minimum versions are macOS 14, iOS 17 and watchOS 10. For closed-lid use, keep the Mac awake in an active desktop session, such as clamshell mode with an external display.
+
+## Xiaomi Power button
+
+The local combined build provides **Start Phone & Watch** and **Stop Phone & Watch** in the system and media action group. Assign them to Power single click and long press respectively for the intended remote. The two actions do not repeat. Existing double-click actions and gesture timings remain configurable.
+
+| Gesture | Result |
+| --- | --- |
+| Tap once | Starts the Mac listener and selects SayAll as the macOS sound input when ready. Another tap keeps the pairing and active listener. |
+| Hold until the long-press threshold (normally 550 ms) | Closes the listener and all active remote connections, including live dictation. Restores the prior input if SayAll is still selected. If the device is gone, the Mac prefers its built-in mic. A different input selected by hand is left alone. |
+| Double-click with **Focus Input Field** assigned | Focuses the foreground app’s editor. When SayAll is in front this quietly does nothing. With this mapping the single click waits for the double-click interval (normally 300 ms) after release. |
+
+Both devices keep the pairing in their local Keychains. Treat the QR and code like a password. **Stop remote** or quitting SayAll closes connections and restores a Power-managed input. **Reset pairing** invalidates the old credential and requires a fresh scan. **Forget Mac** clears only the iPhone’s copy. Starting from the menu alone leaves your sound input unchanged.
+
+With the iPhone app in front, build 10 discovers the saved Mac over Bonjour and sends an authenticated check when it appears. A checkmark means the Mac answered. Controls connect on demand, and live audio keeps its own connection. Apple Watch uses its paired iPhone. Power cannot launch sleeping or force-quit apps on other devices. Open SayAll Control on the phone if the Watch cannot reach the relay. Guest Wi-Fi that isolates clients can prevent discovery.
+
+## Dictation
+
+Power selects **SayAll** automatically. For a manual start, select **SayAll** (or the compatible **BlackHole 2ch**) as the Mac sound input. Place the caret in the target app and leave that app focused. Use the microphone button on the iPhone or Watch to start, speak when the button becomes a stop button, then tap again to finish. The iPhone keeps one authenticated connection to the Mac for the dictation session. The iPhone selects its built-in microphone. The Watch records through a user-started audio session that continues when the display dims. It batches audio when the paired iPhone is slow to reply and relays the samples in order. Tap Stop to finish. A session lasts up to 90 seconds. The Mac reports an empty microphone signal if every delivered sample was zero. Capture diagnostics record levels, frame counts and the input type. Under **Dictation**, **Automatic** prefers the foreground app's composer dictation in Codex, Antigravity and Claude Desktop when available. Antigravity uses Control-M and Claude uses its focused composer’s dictation button. The draft stays in the composer for you to review. Use the system default or the same SayAll virtual microphone in the target app's microphone picker. Other apps can use Gemini Speak to Window or macOS Dictation. The picker can select a global route explicitly. Gemini uses double Fn to start and single Fn to submit. **Codex global** requires the configured ⌃⇧D shortcut. **macOS Dictation** requires enabling Dictation and choosing **Start Dictation** for the Fn key in Keyboard settings. SayAll marks its own generated shortcuts so its microphone shortcut monitor ignores them. The Mac dictation app supplies recognition and text insertion. It may have its own network and privacy settings.
+
+The iPhone also offers **On-device dictation** in the microphone button’s long-press menu. This sends only recognized text and is a separate mode. A Watch audio session needs a reachable paired iPhone. If the Mac app focus, audio route, or connection changes, the live session ends with an error.
+
+The physical Xiaomi RC003 uses the same app-specific dictation with the saved tap-to-latch and hold-to-talk setup. Explicit Xiaomi per-app shortcuts take precedence. An integrated iPhone or Watch dictation session keeps the virtual microphone active until playback completes or the session ends.
+
+If the RC003 sends audio but Codex never starts dictation, open **Buttons → Voice Button**, select **Fn**, and enable **Use Fn Taps for Voice Typing**. This setting also enables the app-specific shortcut for a hold. With tap-to-latch enabled, hold for at least 0.85 seconds to use the remote microphone and release to stop. A shorter tap starts hands-free dictation. Tap again to stop. A failed stop during quit now leaves the switch unchanged. If an older build switched it off, turn it on once.
+
+## Mac signing for local updates
+
+Use the same certificate-backed signing identity and bundle identifier for successive local Mac builds. An ad-hoc Xcode build uses a code requirement tied to a specific binary, which can invalidate a previously granted Accessibility permission after an update. The menu shows whether the running host actually has permission.
+
+## Verification
+
+Run `swift test --disable-keychain --package-path CompanionControl` from the repository root for wire-format and local TLS tests. Follow the [device and app test matrix](../Testing/CompanionControl.md) for build and runtime checks. See the [product scope](../feature/companion-control/PRODUCT_SPEC.md) for connection and insertion behavior.

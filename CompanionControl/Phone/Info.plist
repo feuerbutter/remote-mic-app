@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_sayallctl._tcp</string>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan the pairing QR code shown by SayAll Control on your Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>SayAll Control uses your local network to connect your iPhone and Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Use this device’s microphone to dictate on your Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Transcribe speech on your iPhone before sending text to your Mac.</string>
+</dict>
+</plist>

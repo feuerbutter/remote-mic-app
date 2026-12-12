@@ -1023,6 +1023,8 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
     case customShortcut
     case combinationAction
     case focusInput
+    case startCompanionRemote
+    case stopCompanionRemote
     case openCustomApplication
     case toggleLongRecording
     case openCommonPhrases
@@ -1105,6 +1107,8 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
         case .combinationAction: return localization.text("action.combination_action")
         case .customShortcut: return localization.text("action.custom_shortcut")
         case .focusInput: return localization.text("action.focus_input")
+        case .startCompanionRemote: return localization.text("action.start_companion_remote")
+        case .stopCompanionRemote: return localization.text("action.stop_companion_remote")
         case .openCustomApplication: return localization.text("action.open_custom_application")
         case .openCommonPhrases: return localization.text("action.open_common_phrases")
         case .toggleLongRecording: return localization.text("action.toggle_long_recording")
@@ -1283,7 +1287,8 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
         case .showDesktop, .contextMenu, .appSwitcher, .missionControl, .applicationWindows,
              .spaceLeft, .spaceRight, .lockScreen, .screenshot,
              .volumeUp, .volumeDown, .volumeMute,
-             .playPause, .previousCommandLeft, .nextCommandRight, .toggleLongRecording:
+             .playPause, .previousCommandLeft, .nextCommandRight, .toggleLongRecording,
+             .startCompanionRemote, .stopCompanionRemote:
             return .systemAndMedia
         case .mouseMoveUp, .mouseMoveDown, .mouseMoveLeft, .mouseMoveRight:
             return .mouse
@@ -1374,7 +1379,8 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
     }
 
     var isAppInternal: Bool {
-        self == .toggleLongRecording || self == .openCommonPhrases
+        self == .toggleLongRecording || self == .openCommonPhrases ||
+            self == .startCompanionRemote || self == .stopCompanionRemote
     }
 
     func isEnabled(experimentalContinuousRecordingEnabled: Bool) -> Bool {

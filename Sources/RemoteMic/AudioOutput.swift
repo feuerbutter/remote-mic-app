@@ -824,6 +824,77 @@ enum AudioConfigurationRetryPolicy {
     }
 }
 
+/// Owns only the default input selected by a Phone & Watch Power session.
+/// Resolve the previous UID again at stop, since Core Audio IDs change on reconnect.
+struct CompanionInputRoute {
+    private static let sayAllUID = "MiRemoteV2ch_UID"
+    private(set) var isActive = false
+    private var previousUID: String?
+    private let read: () -> AudioDeviceInfo?
+    private let inputs: () -> [AudioDeviceInfo]
+    private let select: (AudioDeviceInfo) -> OSStatus
+    private let fallback: (String, String?) -> AudioDeviceInfo?
+
+    init(
+        read: @escaping () -> AudioDeviceInfo? = CoreAudioDeviceCatalog.defaultInputDevice,
+        inputs: @escaping () -> [AudioDeviceInfo] = CoreAudioDeviceCatalog.inputDevices,
+        select: @escaping (AudioDeviceInfo) -> OSStatus = CoreAudioDeviceCatalog.setDefaultInputDevice,
+        fallback: @escaping (String, String?) -> AudioDeviceInfo? = CoreAudioDeviceCatalog.preferredFallbackInput
+    ) {
+        self.read = read
+        self.inputs = inputs
+        self.select = select
+        self.fallback = fallback
+    }
+
+    mutating func setEnabled(_ enabled: Bool, lastInput: String?) -> Bool {
+        let operation = UUID().uuidString
+        let start = ContinuousClock.now
+        let prefix = "AUDIO COMPANION operation_id=\(operation) power=\(enabled)"
+        func finish(_ ok: Bool, _ reason: String, status: OSStatus = noErr) -> Bool {
+            let elapsed = start.duration(to: .now).components
+            let ms = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
+            AppLogger.shared.write(
+                "\(prefix) result=\(ok ? "completed" : "failed") reason=\(reason) error_code=\(status) elapsed_ms=\(ms)"
+            )
+            return ok
+        }
+        if !enabled && !isActive { return finish(true, "inactive") }
+        guard let current = read() else { return finish(false, "unknown_input") }
+        if enabled {
+            if current.uid == Self.sayAllUID {
+                if !isActive { previousUID = lastInput }
+                isActive = true
+                return finish(true, "already_selected")
+            }
+            guard let target = inputs().first(where: { $0.uid == Self.sayAllUID }) else {
+                return finish(false, "sayall_unavailable")
+            }
+            let status = select(target)
+            guard status == noErr else { return finish(false, "select_failed", status: status) }
+            previousUID = current.uid
+            isActive = true
+            guard read()?.uid == target.uid else { return finish(false, "select_unconfirmed") }
+            return finish(true, "selected")
+        }
+        if current.uid != Self.sayAllUID {
+            isActive = false
+            previousUID = nil
+            return finish(true, "other_input_preserved")
+        }
+        guard let target = fallback(Self.sayAllUID, previousUID ?? lastInput) else {
+            return finish(false, "no_fallback")
+        }
+        let status = select(target)
+        guard status == noErr else { return finish(false, "restore_failed", status: status) }
+        guard read()?.uid == target.uid else { return finish(false, "restore_unconfirmed") }
+        let restored = target.uid == previousUID
+        isActive = false
+        previousUID = nil
+        return finish(true, restored ? "restored" : "fallback")
+    }
+}
+
 enum DefaultInputFallbackPolicy {
     enum ObservationDecision: Equatable {
         case ignore

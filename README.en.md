@@ -2,6 +2,9 @@
 
 [简体中文](README.md)
 
+> **Unofficial companion fork · 2026-12-12**
+> This branch combines the macOS host with an independent iPhone and Apple Watch controller, adds RC003 Power and dictation actions, and improves background relay recovery. Start with [building and pairing](CompanionControl/README.md). The source is based on [HD838A/remote-mic-app](https://github.com/HD838A/remote-mic-app/tree/4e4b22ff46d1fdf49decaa7e4bba40091817982d). The fork uses microphone artwork. Official downloads, support and services below belong to the upstream project and do not include these changes.
+
 [Website](https://sayall.app/en/) · [Setup tutorial](https://sayall.app/en/tutorial/) · [Weibo](https://weibo.com/getSayAll)
 
 <p>

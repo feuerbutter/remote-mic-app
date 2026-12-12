@@ -1300,6 +1300,67 @@ struct VirtualAudioConnectionLifecycleTests {
         #expect(!duplicateWake)
     }
 
+    @Test func companionPowerPreservesThePreviousInputAndManualChanges() {
+        let virtual = AudioDeviceInfo(id: 1, uid: "MiRemoteV2ch_UID", name: "SayAll")
+        let phone = AudioDeviceInfo(id: 2, uid: "phone", name: "Phone")
+        let builtIn = AudioDeviceInfo(id: 3, uid: "builtin", name: "Built-in")
+        var current = phone
+        var devices = [virtual, phone, builtIn]
+        var writes: [AudioDeviceInfo] = []
+        var route = CompanionInputRoute(
+            read: { current }, inputs: { devices },
+            select: { current = $0; writes.append($0); return noErr },
+            fallback: { excluded, preferred in
+                DefaultInputFallbackPolicy.preferredFallback(in: devices, excludingUID: excluded,
+                    builtInDeviceIDs: [builtIn.id], preferredUID: preferred)
+            }
+        )
+        #expect(route.setEnabled(true, lastInput: builtIn.uid) == true)
+        #expect(route.setEnabled(true, lastInput: builtIn.uid) == true)
+        #expect(route.isActive && current == virtual)
+        #expect(route.setEnabled(false, lastInput: builtIn.uid) == true)
+        #expect(writes == [virtual, phone])
+        #expect(!route.isActive)
+        #expect(route.setEnabled(true, lastInput: nil) == true)
+        current = builtIn
+        #expect(route.setEnabled(false, lastInput: nil) == true)
+        #expect(current == builtIn && writes.count == 3)
+        current = phone
+        #expect(route.setEnabled(true, lastInput: nil) == true)
+        devices = [virtual, builtIn]
+        #expect(route.setEnabled(false, lastInput: nil) == true)
+        #expect(current == builtIn)
+        current = virtual
+        #expect(route.setEnabled(true, lastInput: builtIn.uid) == true)
+        #expect(route.setEnabled(false, lastInput: nil) == true)
+        #expect(current == builtIn)
+    }
+
+    @Test func companionPowerDoesNotClaimFailedSwitchesAndCanRetryRestoration() {
+        let mic = AudioDeviceInfo(id: 1, uid: "usb", name: "Mic")
+        let virtual = AudioDeviceInfo(id: 2, uid: "MiRemoteV2ch_UID", name: "SayAll")
+        var devices = [mic]
+        var current = mic
+        var fail = true
+        var route = CompanionInputRoute(
+            read: { current }, inputs: { devices },
+            select: { if fail { return -1 }; current = $0; return noErr },
+            fallback: { _, _ in mic }
+        )
+        #expect(route.setEnabled(true, lastInput: nil) == false)
+        devices.append(virtual)
+        #expect(route.setEnabled(true, lastInput: nil) == false)
+        #expect(!route.isActive && current == mic)
+        fail = false
+        #expect(route.setEnabled(true, lastInput: nil) == true)
+        fail = true
+        #expect(route.setEnabled(false, lastInput: nil) == false)
+        #expect(route.isActive && current == virtual)
+        fail = false
+        #expect(route.setEnabled(false, lastInput: nil) == true)
+        #expect(!route.isActive && current == mic)
+    }
+
     @Test func fallbackPrefersBuiltInInputAndExcludesVirtualDevice() {
         let virtual = AudioDeviceInfo(id: 1, uid: "virtual", name: "MiRemoteV 2ch")
         let usb = AudioDeviceInfo(id: 2, uid: "usb", name: "USB Microphone")

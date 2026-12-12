@@ -225,7 +225,9 @@ final class VoiceFnTapSessionController {
             needsStopTap = false
         }
         if needsStopTap, !postImmediateFunctionKeyTap() {
-            onFailure(.stopTapFailed)
+            // A target can disappear while quitting. The live failure handler
+            // rewrites the user's trigger preference and restarts HID monitors.
+            logger("VOICE FN TAP shutdown phase=completed result=failed reason=stop_tap_failed preference=preserved")
         }
         logDrainTerminalIfNeeded(result: "cancelled", reason: "shutdown")
         resetSessionState()
