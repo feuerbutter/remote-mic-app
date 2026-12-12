@@ -7,6 +7,7 @@
 "bluetooth.status.initializing" = "Initializing Bluetooth";
 "button_mapping.status.disabled" = "Button mapping is disabled";
 "voice_button.status.preparing" = "Setting up the remote voice button";
+"voice_button.status.hands_free_unavailable" = "Hands-free unavailable. Check microphone access, open the lid or connect a USB microphone. Hold Voice to use the remote.";
 "app.status.stopped" = "The app has stopped";
 "audio.test_tone.cancelled_device_changed" = "The device changed; the test tone was canceled";
 "audio.test_tone.ready" = "Ready to send a test tone";

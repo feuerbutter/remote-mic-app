@@ -7,6 +7,7 @@
 "bluetooth.status.initializing" = "正在初始化蓝牙";
 "button_mapping.status.disabled" = "按键映射未启用";
 "voice_button.status.preparing" = "正在准备遥控器语音键映射";
+"voice_button.status.hands_free_unavailable" = "免提不可用。请检查麦克风权限，打开电脑上盖或连接 USB 麦克风。按住语音键可用遥控器收音。";
 "app.status.stopped" = "应用已停止";
 "audio.test_tone.cancelled_device_changed" = "设备已更新，测试音已取消";
 "audio.test_tone.ready" = "可发送测试音";

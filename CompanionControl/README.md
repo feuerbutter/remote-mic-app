@@ -25,7 +25,7 @@ The local combined build provides **Start Phone & Watch** and **Stop Phone & Wat
 | Hold until the long-press threshold (normally 550 ms) | Closes the listener and all active remote connections, including live dictation. Restores the prior input if SayAll is still selected. If the device is gone, the Mac prefers its built-in mic. A different input selected by hand is left alone. |
 | Double-click with **Focus Input Field** assigned | Focuses the foreground app’s editor. When SayAll is in front this quietly does nothing. With this mapping the single click waits for the double-click interval (normally 300 ms) after release. |
 
-When a quick Xiaomi microphone tap has left hands-free Mac recording on, pressing Power to start Phone & Watch finishes that recording. Wait for it to finish before starting on the Watch. An actively held microphone button keeps its normal behavior. The Mac rejects a second dictation while an input is active or finishing. Let the first one finish before switching.
+Power finishes a hands-free Xiaomi session before switching companion control. An actively held microphone button keeps its normal behavior. The Mac rejects a second dictation while an input is active or finishing. Let the first one finish before switching.
 
 Both devices keep the pairing in their local Keychains. Treat the QR and code like a password. **Stop remote** or quitting SayAll closes connections and restores a Power-managed input. **Reset pairing** invalidates the old credential and requires a fresh scan. **Forget Mac** clears only the iPhone’s copy. Starting from the menu alone leaves your sound input unchanged.
 
@@ -41,9 +41,19 @@ Power selects **SayAll** automatically. For a manual start, select **SayAll** (o
 
 The iPhone also offers **On-device dictation** in the microphone button’s long-press menu. This sends only recognized text and is a separate mode. A Watch audio session needs a reachable paired iPhone. A change in Mac app focus or audio input ends the live session. Only a compatible Watch session can resume after losing its connection.
 
-The physical Xiaomi RC003 uses the same app-specific dictation with the saved tap-to-latch and hold-to-talk setup. Explicit Xiaomi per-app shortcuts take precedence. An integrated iPhone or Watch dictation session keeps the virtual microphone active until playback completes or the session ends.
+### Xiaomi RC003 Voice button
 
-If the RC003 sends audio but Codex never starts dictation, open **Buttons → Voice Button**, select **Fn**, and enable **Use Fn Taps for Voice Typing**. This setting also enables the app-specific shortcut for a hold. With tap-to-latch enabled, hold for at least 0.85 seconds to use the remote microphone and release to stop. A shorter tap starts hands-free dictation. Tap again to stop. A failed stop during quit now leaves the switch unchanged. If an older build switched it off, turn it on once.
+On a Mac with the saved hands-free setting enabled, choose **Buttons → Voice Button → Fn → Use Fn Taps for Voice Typing**. If an older build switched it off, turn it on once. Quitting preserves this choice. Explicit per-app shortcuts take precedence.
+
+| Gesture | Result |
+| --- | --- |
+| Hold Voice | Speak into the remote. SayAll buffers the first 320 ms while it recognizes the hold. Release to finish after the audio tail plays. |
+| Tap Voice once | Stops hands-free recording. In Codex it can also stop a recording still visible in the composer. An idle tap starts nothing. |
+| Double-tap Voice | Make two short taps with at most 400 ms between them. Speak into a local Mac or USB microphone. Tap once to stop. |
+
+Hands-free uses the selected eligible microphone, then the built-in mic with the lid open, then a USB mic. With the lid closed, connect a USB mic or hold Voice to use the remote. A double-tap cannot select Continuity, Bluetooth or virtual inputs. Use SayAll Control on the phone or Watch to start recording on that device.
+
+The physical remote starts Codex dictation with ⌘⇧D and prefers the original window’s **Stop dictation** control on release. If Codex is already finishing, wait for the editable draft. A single tap never sends a toggle shortcut. An integrated iPhone or Watch dictation session keeps the virtual microphone active until playback completes or the session ends.
 
 ## Mac signing for local updates
 

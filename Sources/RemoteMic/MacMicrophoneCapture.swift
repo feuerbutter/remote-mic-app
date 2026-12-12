@@ -76,7 +76,7 @@ final class MacMicrophoneCapture {
     func start(
         input: AudioDeviceInfo,
         operationID: UInt64,
-        preferAVCapture: Bool = false,
+        requireLocalInput: Bool = false,
         onSamples: @escaping ([Int16]) -> Void,
         onFailure: @escaping (MacMicrophoneFailure) -> Void,
         completion: @escaping (MacMicrophoneFailure?) -> Void
@@ -108,9 +108,15 @@ final class MacMicrophoneCapture {
             let transport = CoreAudioDeviceCatalog.transportType(for: resolvedInput.id)
             let isBluetooth = transport == kAudioDeviceTransportTypeBluetooth ||
                 transport == kAudioDeviceTransportTypeBluetoothLE
-            if preferAVCapture || isBluetooth {
+            if requireLocalInput && transport != kAudioDeviceTransportTypeBuiltIn &&
+                transport != kAudioDeviceTransportTypeUSB {
+                DispatchQueue.main.async { completion(.inputUnavailable) }
+                return
+            }
+            if requireLocalInput || isBluetooth {
                 startAVCapture(
                     input: resolvedInput,
+                    requireExactUID: requireLocalInput,
                     operationID: operationID,
                     onSamples: onSamples,
                     onFailure: onFailure,
@@ -213,6 +219,7 @@ final class MacMicrophoneCapture {
 
     private func startAVCapture(
         input: AudioDeviceInfo,
+        requireExactUID: Bool,
         operationID: UInt64,
         onSamples: @escaping ([Int16]) -> Void,
         onFailure: @escaping (MacMicrophoneFailure) -> Void,
@@ -220,7 +227,7 @@ final class MacMicrophoneCapture {
     ) {
         let devices = AVCaptureDevice.devices(for: .audio)
         let captureDevice = devices.first(where: { $0.uniqueID == input.uid })
-            ?? devices.first(where: { $0.localizedName == input.name })
+            ?? (requireExactUID ? nil : devices.first(where: { $0.localizedName == input.name }))
         guard let captureDevice else {
             AppLogger.shared.write(
                 "MAC MICROPHONE CAPTURE operation_id=\(operationID) " +

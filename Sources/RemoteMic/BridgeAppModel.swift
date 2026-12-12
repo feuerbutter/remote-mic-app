@@ -510,6 +510,8 @@ struct CommandVoiceActivationAudioBuffer {
 struct BluetoothVoiceStartupQueue {
     struct Entry {
         let diagnostic: ATVVAudioDiagnostics
+        let pressedAt = ProcessInfo.processInfo.systemUptime
+        var releasedAt: TimeInterval?
         var samples: [Int16] = []
         var stopReason: BluetoothVoiceStopReason?
     }
@@ -540,6 +542,7 @@ struct BluetoothVoiceStartupQueue {
     mutating func stop(_ diagnostic: ATVVAudioDiagnostics?, reason: BluetoothVoiceStopReason) -> Bool {
         guard let index = entries.indices.last, entries[index].diagnostic === diagnostic else { return false }
         entries[index].stopReason = reason
+        entries[index].releasedAt = ProcessInfo.processInfo.systemUptime
         return true
     }
 
@@ -1216,21 +1219,21 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     private var longRecordingGeneration: UInt64 = 0
     private var longRecordingOpenTimer: DispatchSourceTimer?
     private var longRecordingCloseTimer: DispatchSourceTimer?
-    // Toggle-latch dictation: the first remote voice press starts dictation, the host keeps
-    // re-opening the remote microphone after the physical release, and the next voice press stops.
-    private var voiceLatchActive = false
-    private var voiceLatchKeyHeld = false
-    private var voiceLatchStartedAt: Date?
+    private var voiceGesture = XiaomiVoiceGesture()
+    private var voiceLatchActive: Bool { voiceGesture.active }
+    private var voiceLatchKeyHeld: Bool { voiceGesture.held }
     private var voiceLatchEndedAt: Date?
-    private var voiceLatchReopenAttempts = 0
-    private var voiceLatchReopenTimer: DispatchSourceTimer?
+    private var voiceHoldTask: DispatchWorkItem?
+    private var voiceReleaseUptime: TimeInterval?
     private var voiceLatchMaxTimer: DispatchSourceTimer?
     private var voiceTapActiveRoute: String?
     private var voiceTapBuiltInDictation: ForegroundAppDictation?
+    private var codexVoiceControl: CodexDictationControl?
+    private var codexStopCheck: DispatchWorkItem?
     private let voiceLatchMacCapture = MacMicrophoneCapture()
     private var voiceLatchMacCaptureOperationID: UInt64 = 0
     private var voiceLatchMacCaptureActive = false
-    private var voiceLatchMacPeakLogged = false
+    private var voiceLatchMacStarted = false
     private var voiceTapOriginBundleID: String?
     private var phoneApprovalAlert: NSAlert?
     private var webApprovalAlert: NSAlert?
@@ -2106,6 +2109,9 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             logReason: "app_stop"
         )
         stopLongRecording(reason: "app_stop")
+        resetVoiceLatchState()
+        voiceGesture.forgetTap()
+        codexStopCheck?.cancel()
         voiceInputDestinationCoordinator.shutdown()
         voiceFnTapSession.shutdown()
         bluetoothBridges.values.forEach { $0.stop() }
@@ -7994,7 +8000,8 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
 
     private func startBluetoothVoice(
         _ bridge: XiaomiBluetoothBridge, identifier: UUID, diagnostic: ATVVAudioDiagnostics,
-        replayReleasedVoiceKey: Bool = false
+        replayReleasedVoiceKey: Bool = false,
+        pressedAt: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) {
         guard !companionDictationActive else {
             rejectBluetoothVoice(bridge, diagnostic: diagnostic, reason: "companion_dictation_active")
@@ -8147,8 +8154,9 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             longRecordingOpenTimer = nil
             AppLogger.shared.write("LONG RECORDING started")
         }
-        _ = voiceFnTapSession.startVoice()
-        beginVoiceLatchIfEligible()
+        if !beginVoiceLatchIfEligible(device: identifier, pressedAt: pressedAt) {
+            _ = voiceFnTapSession.startVoice()
+        }
         beginVoiceSessionIfNeeded(audioDiagnosticOperationID: diagnostic.operationID)
         if !outputReadyAtStart {
             let configurationTraceID = activeBluetoothVoiceTraceID
@@ -8181,9 +8189,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
                         identifier: identifier
                     )
                 }
-                if let stopReason {
-                    self.finishBluetoothVoice(bridge, reason: stopReason)
-                }
+                if let stopReason { self.completeRemoteRelease(bridge, reason: stopReason) }
             }
         }
         let generation = voiceAudioDeliveryDiagnostic.generation
@@ -8234,12 +8240,10 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         }
         guard activeBluetoothVoiceDeviceIdentifier == identifier,
               activeBluetoothVoiceDiagnostic === bridge.audioDiagnostics else { return }
-        if voiceLatchActive, pendingBluetoothVoiceStartIdentifier != identifier {
-            handleLatchedVoiceStreamStop(bridge, reason: reason)
-            return
-        }
         if pendingBluetoothVoiceStartIdentifier == identifier {
             pendingBluetoothVoiceStopReason = reason
+            voiceHoldTask?.cancel()
+            voiceReleaseUptime = ProcessInfo.processInfo.systemUptime
             bluetoothVoiceStartupQueueOwner = identifier
             AppLogger.shared.write(
                 "ATVV STREAM stop_deferred_until_audio_ready result=pending_tail " +
@@ -8247,7 +8251,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             )
             return
         }
-        finishBluetoothVoice(bridge, reason: reason)
+        completeRemoteRelease(bridge, reason: reason)
     }
 
     private func finishBluetoothVoice(_ bridge: XiaomiBluetoothBridge, reason: BluetoothVoiceStopReason?) {
@@ -8504,7 +8508,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             if bluetoothVoiceStartupQueue.entries.isEmpty { bluetoothVoiceStartupQueueOwner = nil }
             startBluetoothVoice(
                 bridge, identifier: identifier, diagnostic: entry.diagnostic,
-                replayReleasedVoiceKey: entry.stopReason != nil
+                replayReleasedVoiceKey: entry.stopReason != nil, pressedAt: entry.pressedAt
             )
             guard activeBluetoothVoiceDiagnostic === entry.diagnostic else {
                 abortQueuedBluetoothVoice(entry, reason: "replay_start_rejected")
@@ -8514,10 +8518,12 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
                 acceptBluetoothVoiceSamples(entry.samples, from: bridge, identifier: identifier)
             }
             if let reason = entry.stopReason {
+                voiceHoldTask?.cancel()
+                voiceReleaseUptime = entry.releasedAt
                 if pendingBluetoothVoiceStartIdentifier == identifier {
                     pendingBluetoothVoiceStopReason = reason
                 } else if activeBluetoothVoiceDiagnostic === entry.diagnostic {
-                    finishBluetoothVoice(bridge, reason: reason)
+                    completeRemoteRelease(bridge, reason: reason)
                 }
             }
             return
@@ -8583,7 +8589,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         }
         recordingAssetCoordinator.append(samples: samples)
         let deliveryGeneration = voiceAudioDeliveryDiagnostic.generation
-        let handledByFnTapMode = voiceFnTapSession.receive(samples)
+        let handledByFnTapMode = voiceGesture.bufferIfDeciding(samples) || voiceFnTapSession.receive(samples)
         let enqueued: Bool
         if handledByFnTapMode {
             enqueued = true
@@ -10042,10 +10048,8 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     private func performInternalAction(_ action: ButtonAction, source: String = "host_action") -> Bool {
         if action == .startCompanionRemote || action == .stopCompanionRemote {
             guard let onCompanionPower else { return false }
-            // A quick Xiaomi voice tap leaves the Mac microphone latched even
-            // after the key is up. Finish its normal drain and shortcut once
-            // before handing the virtual input to the companion.
-            if action == .startCompanionRemote, voiceLatchActive, !voiceLatchKeyHeld {
+            voiceGesture.forgetTap()
+            if voiceLatchActive, !voiceLatchKeyHeld {
                 endVoiceLatch(reason: "companion_power")
             }
             onCompanionPower(action == .startCompanionRemote)
@@ -10518,6 +10522,8 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         guard companionDictationActive != active else { return }
         companionDictationActive = active
         if active {
+            voiceGesture.forgetTap()
+            codexStopCheck?.cancel()
             cancelIdleVirtualAudioRelease()
             cancelVirtualAudioReleaseIfPending(trigger: "companion_dictation")
         } else if started {
@@ -12410,15 +12416,11 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
 //    - Gemini Stream-to-Cursor / Speak-to-Window (`fn fn` double-tap to start sticky mode,
 //      `fn` single-tap to submit/stop) when `GeminiAppLauncher` is running.
 //    - Standard `Fn` tap fallback for macOS System Dictation.
-// 3. Hybrid Mic Latch:
-//    - Holding (>= 0.85s) streams from the Xiaomi remote's mic and stops on release.
-//    - Tapping (< 0.85s) latches dictation ON: uses ATVV hands-free open if supported by
-//      firmware, otherwise bridges the Mac's physical microphone into `SayAll` until tap #2.
+// 3. A hold uses remote audio. Only two completed short taps can start a local mic.
+//    A single tap can stop recording, never start a microphone or send a toggle.
 extension BridgeAppModel {
     static let voiceToggleLatchDefaultsKey = "voiceToggleLatchEnabled"
     private static let voiceLatchMaximumSeconds: TimeInterval = 600
-    private static let voiceLatchHoldThresholdSeconds: TimeInterval = 0.85
-    private static let voiceLatchFirstPressGuardSeconds: TimeInterval = 0.7
 
     private static let codexToggleDictationShortcut = CustomKeyboardShortcut(
         keyCode: 2, // ANSI 'D'
@@ -12503,6 +12505,8 @@ extension BridgeAppModel {
         if let active = voiceTapActiveRoute {
             route = active
         } else {
+            codexStopCheck?.cancel()
+            codexVoiceControl = nil
             voiceTapBuiltInDictation = nil
             let resolved = resolveVoiceTapRoute(frontmost: frontmost)
             voiceTapActiveRoute = resolved
@@ -12515,6 +12519,7 @@ extension BridgeAppModel {
             case .stopping, .idle:
                 self.voiceTapActiveRoute = nil
                 self.voiceTapBuiltInDictation = nil
+                self.codexVoiceControl = nil
             default:
                 break
             }
@@ -12552,11 +12557,19 @@ extension BridgeAppModel {
         switch route {
         case "codex_in_app":
             if isPressed {
-                let sent = KeyboardInjector.send(.customShortcut, shortcut: Self.codexToggleDictationShortcut)
-                AppLogger.shared.write(
-                    "VOICE LATCH trigger route=codex_in_app key=Cmd+Shift+D sent=\(sent) phase=\(voiceFnTapSession.phase)"
-                )
-                return sent
+                let shortcut = { KeyboardInjector.send(.customShortcut, shortcut: Self.codexToggleDictationShortcut) }
+                if let control = codexVoiceControl {
+                    let sent = control.stop(shortcut: shortcut)
+                    AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=stop sent=\(sent)")
+                    scheduleCodexStopCheck(control)
+                } else if let frontmost, frontmost.bundleIdentifier == PresetApplication.codex.bundleIdentifier {
+                    let control = CodexDictationControl(app: frontmost)
+                    codexVoiceControl = control
+                    let sent = control.start(shortcut: shortcut)
+                    AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=start sent=\(sent)")
+                }
+                // An idle/finishing target is not a broken Fn mapping.
+                return true
             } else {
                 clearRouteIfStopping()
                 return true
@@ -12615,46 +12628,69 @@ extension BridgeAppModel {
         }
     }
 
-    fileprivate func beginVoiceLatchIfEligible() {
-        voiceTapActiveRoute = nil
-        voiceTapBuiltInDictation = nil
-        guard isVoiceToggleLatchEnabled,
-              !voiceLatchActive,
-              settings.voiceFnTapModeEnabled,
-              voiceFnTapSession.isEnabled,
-              !longRecordingRequested
-        else { return }
-        voiceLatchActive = true
-        voiceLatchKeyHeld = true
-        voiceLatchReopenAttempts = 0
-        voiceLatchStartedAt = Date()
+    /// Retry only a visible, specific Stop dictation control. A new session
+    /// cancels this check. Never replay a toggle or click the task's Stop button.
+    private func scheduleCodexStopCheck(_ control: CodexDictationControl) {
+        codexStopCheck?.cancel()
+        guard started else { return }
+        let check = DispatchWorkItem { [weak self] in
+            guard let self, self.started, !self.isStreaming, !self.companionDictationActive,
+                  self.voiceFnTapSession.phase == .idle else { return }
+            control.retryIfStillRecording()
+        }
+        codexStopCheck = check
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: check)
+    }
+
+    fileprivate func beginVoiceLatchIfEligible(device: UUID, pressedAt: TimeInterval) -> Bool {
+        guard isVoiceToggleLatchEnabled, !voiceLatchActive, settings.voiceFnTapModeEnabled,
+              voiceFnTapSession.isEnabled, !longRecordingRequested else { return false }
+        codexStopCheck?.cancel()
+        let target = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+        voiceGesture.begin(device: device, target: target, now: pressedAt)
+        let trace = activeBluetoothVoiceTraceID
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, self.activeBluetoothVoiceTraceID == trace,
+                  self.pendingBluetoothVoiceStopReason == nil else { return }
+            self.confirmRemoteHold()
+        }
+        voiceHoldTask = task
+        let elapsed = ProcessInfo.processInfo.systemUptime - pressedAt
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, XiaomiVoiceGesture.holdDelay - elapsed), execute: task)
+        return true
+    }
+
+    private func confirmRemoteHold() {
+        guard let samples = voiceGesture.confirmHold() else { return }
+        guard voiceFnTapSession.startVoice() else { return }
+        startVoiceLatchTimeout()
+        if !samples.isEmpty { _ = voiceFnTapSession.receive(samples) }
+        AppLogger.shared.write("VOICE LATCH gesture=hold source=remote buffered_samples=\(samples.count)")
+    }
+
+    private func startVoiceLatchTimeout() {
         voiceLatchMaxTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + Self.voiceLatchMaximumSeconds)
         timer.setEventHandler { [weak self] in
             guard let self, self.voiceLatchActive else { return }
-            AppLogger.shared.write("VOICE LATCH max_duration_reached ending=true")
             self.endVoiceLatch(reason: "max_duration")
         }
         voiceLatchMaxTimer = timer
         timer.resume()
-        AppLogger.shared.write("VOICE LATCH begin result=latched")
     }
 
     fileprivate func resetVoiceLatchState() {
-        voiceLatchReopenTimer?.cancel()
-        voiceLatchReopenTimer = nil
+        voiceHoldTask?.cancel()
+        voiceHoldTask = nil
+        voiceReleaseUptime = nil
         voiceLatchMaxTimer?.cancel()
         voiceLatchMaxTimer = nil
         if voiceLatchMacCaptureActive {
             voiceLatchMacCaptureActive = false
             voiceLatchMacCapture.stop {}
         }
-        if voiceLatchActive { AppLogger.shared.write("VOICE LATCH reset") }
-        voiceLatchActive = false
-        voiceLatchKeyHeld = false
-        voiceLatchStartedAt = nil
-        voiceLatchReopenAttempts = 0
+        voiceGesture.finish()
     }
 
     private var voiceLatchBridge: XiaomiBluetoothBridge? {
@@ -12662,23 +12698,47 @@ extension BridgeAppModel {
         return bluetoothBridges.values.first { $0.deviceIdentifier == identifier } ?? selectedBluetoothBridge
     }
 
-    /// The remote released the physical key (or its firmware timed the stream out).
-    fileprivate func handleLatchedVoiceStreamStop(
-        _ bridge: XiaomiBluetoothBridge, reason: BluetoothVoiceStopReason
-    ) {
-        voiceLatchKeyHeld = false
-        let heldDuration = voiceLatchStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-        if heldDuration >= Self.voiceLatchHoldThresholdSeconds {
-            AppLogger.shared.write(
-                String(format: "VOICE LATCH hold_released duration_s=%.2f action=stop_dictation", heldDuration)
-            )
-            endVoiceLatch(reason: "hold_release", isSecondPress: false)
+    private func completeRemoteRelease(_ bridge: XiaomiBluetoothBridge, reason: BluetoothVoiceStopReason) {
+        guard voiceLatchActive else {
+            finishBluetoothVoice(bridge, reason: reason)
             return
         }
-        AppLogger.shared.write(
-            String(format: "VOICE LATCH tap_released duration_s=%.2f action=bridge_mac_microphone", heldDuration)
-        )
-        startLatchedMacMicrophoneCapture()
+        voiceHoldTask?.cancel()
+        let now = voiceReleaseUptime ?? ProcessInfo.processInfo.systemUptime
+        // A delayed timer or output reconfiguration must not turn a real hold into a tap.
+        if voiceGesture.holdDue(at: now) { confirmRemoteHold() }
+        let app = NSWorkspace.shared.frontmostApplication
+        let result = voiceGesture.release(now: now, target: app?.processIdentifier ?? -1,
+                                          timedOut: reason == .remoteTimeout)
+        switch result {
+        case .tap:
+            var stopped = false
+            if voiceFnTapSession.requiresCleanupBeforeMapping {
+                // The previous tail owns this tap. Do not queue another session.
+                voiceGesture.forgetTap()
+            } else if let app, app.bundleIdentifier == PresetApplication.codex.bundleIdentifier {
+                stopped = CodexDictationControl(app: app).stop()
+                if stopped { voiceGesture.forgetTap() }
+            }
+            AppLogger.shared.write("VOICE LATCH gesture=tap action=stop_only stopped=\(stopped)")
+        case .handsFree:
+            // A third press already waiting behind audio setup means Stop.
+            // Do not open a mic and then strand its stop in the startup queue.
+            guard bluetoothVoiceStartupQueue.entries.isEmpty else {
+                finishBluetoothVoice(bridge, reason: reason)
+                return
+            }
+            AppLogger.shared.write("VOICE LATCH gesture=double_tap action=local_microphone")
+            bluetoothVoiceStartupQueueOwner = nil
+            startVoiceLatchTimeout()
+            startLatchedMacMicrophoneCapture()
+            return
+        case .finish:
+            AppLogger.shared.write("VOICE LATCH gesture=release action=finish reason=\(reason.rawValue)")
+        case .ignore:
+            return
+        }
+        finishBluetoothVoice(bridge, reason: reason)
     }
 
     private static func isMacClamshellClosed() -> Bool {
@@ -12696,138 +12756,82 @@ extension BridgeAppModel {
         return prop
     }
 
-    private func resolveLatchedMacInputDevice() -> AudioDeviceInfo? {
-        let clamshellClosed = Self.isMacClamshellClosed()
-        let allInputs = CoreAudioDeviceCatalog.inputDevices().filter {
-            !$0.uid.contains("MiRemoteV") && !$0.name.contains("SayAll") && !$0.name.contains("BlackHole")
-        }
-        let externalInputs = allInputs.filter {
-            $0.uid != "BuiltInMicrophoneDevice" &&
-                !$0.name.localizedCaseInsensitiveContains("MacBook")
-        }.sorted { lhs, rhs in
-            // Prefer an iPhone Continuity Camera microphone when one is present.
-            let lhsPhone = lhs.name.localizedCaseInsensitiveContains("iPhone")
-            let rhsPhone = rhs.name.localizedCaseInsensitiveContains("iPhone")
-            return lhsPhone && !rhsPhone
-        }
-
-        // On Apple Silicon MacBooks, closing the lid hardware-disconnects BuiltInMicrophoneDevice (all-zero PCM).
-        if clamshellClosed {
-            if let external = externalInputs.first {
-                AppLogger.shared.write(
-                    "VOICE LATCH mac_mic_clamshell_reroute lid_closed=true selected_external=true"
-                )
-                return external
-            }
-            AppLogger.shared.write(
-                "VOICE LATCH mac_mic_clamshell_muted lid_closed=true external_mic=none note=open_lid_or_connect_mic"
-            )
-        }
-
-        let preferredUID = settings.macMicrophoneInputUID
-        if !preferredUID.isEmpty,
-           let preferred = allInputs.first(where: { $0.uid == preferredUID }) {
-            return preferred
-        }
-        if let firstModelDevice = macMicrophoneDevices.first {
-            return firstModelDevice
-        }
-        return allInputs.first(where: { $0.name.localizedCaseInsensitiveContains("MacBook") }) ?? allInputs.first
-    }
-
     private func startLatchedMacMicrophoneCapture() {
-        guard voiceLatchActive, !voiceLatchMacCaptureActive else { return }
-        let beginCapture: () -> Void = { [weak self] in
-            guard let self, self.voiceLatchActive, !self.voiceLatchMacCaptureActive else { return }
-            guard let input = self.resolveLatchedMacInputDevice() else {
-                AppLogger.shared.write("VOICE LATCH mac_mic_unavailable")
-                return
-            }
-            self.voiceLatchMacCaptureOperationID &+= 1
-            let opID = self.voiceLatchMacCaptureOperationID
-            self.voiceLatchMacCaptureActive = true
-            self.voiceLatchMacPeakLogged = false
-            AppLogger.shared.write(
-                "VOICE LATCH mac_mic_starting operation_id=\(opID) backend=avcapture"
-            )
-            self.voiceLatchMacCapture.start(
-                input: input,
-                operationID: opID,
-                preferAVCapture: true,
-                onSamples: { [weak self] samples in
-                    let deliver = {
-                        guard let self, self.voiceLatchActive, self.voiceLatchMacCaptureActive else { return }
-                        if !self.voiceLatchMacPeakLogged {
-                            let peak = samples.reduce(Int32(0)) { max($0, abs(Int32($1))) }
-                            if peak > 0 {
-                                self.voiceLatchMacPeakLogged = true
-                                AppLogger.shared.write(
-                                    "VOICE LATCH mac_mic_audio_active operation_id=\(opID) batch_samples=\(samples.count) peak=\(peak)"
-                                )
-                            }
-                        }
-                        _ = self.voiceFnTapSession.receive(samples)
-                    }
-                    if Thread.isMainThread {
-                        deliver()
-                    } else {
-                        DispatchQueue.main.async(execute: deliver)
-                    }
-                },
-                onFailure: { [weak self] failure in
-                    AppLogger.shared.write("VOICE LATCH mac_mic_failed reason=\(failure.rawValue)")
-                    self?.voiceLatchMacCaptureActive = false
-                },
-                completion: { failure in
-                    if let failure {
-                        AppLogger.shared.write("VOICE LATCH mac_mic_start_error reason=\(failure.rawValue)")
-                    } else {
-                        AppLogger.shared.write("VOICE LATCH mac_mic_running operation_id=\(opID)")
-                    }
-                }
-            )
+        guard voiceGesture.phase == .handsFree, !voiceLatchMacCaptureActive else { return }
+        guard let input = HandsFreeMicrophone.select(
+            from: CoreAudioDeviceCatalog.inputDevices(), preferredUID: settings.macMicrophoneInputUID,
+            lidClosed: Self.isMacClamshellClosed(), transport: CoreAudioDeviceCatalog.transportType(for:)
+        ) else {
+            failHandsFree(reason: "no_local_input")
+            return
         }
-
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            beginCapture()
+            break
         case .notDetermined:
-            AppLogger.shared.write("VOICE LATCH mac_mic_permission_request")
-            AVCaptureDevice.requestAccess(for: .audio) { granted in
+            let trace = activeBluetoothVoiceTraceID
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 DispatchQueue.main.async {
-                    if granted {
-                        beginCapture()
-                    } else {
-                        AppLogger.shared.write("VOICE LATCH mac_mic_permission_denied")
-                    }
+                    guard let self, self.activeBluetoothVoiceTraceID == trace,
+                          self.voiceGesture.phase == .handsFree else { return }
+                    if granted { self.startLatchedMacMicrophoneCapture() }
+                    else { self.failHandsFree(reason: "permission_denied") }
                 }
             }
+            return
         default:
-            AppLogger.shared.write("VOICE LATCH mac_mic_permission_not_granted")
+            failHandsFree(reason: "permission_denied")
+            return
         }
+
+        voiceLatchMacCaptureOperationID &+= 1
+        let opID = voiceLatchMacCaptureOperationID
+        voiceLatchMacCaptureActive = true
+        voiceLatchMacStarted = false
+        AppLogger.shared.write("VOICE LATCH mac_mic_starting operation_id=\(opID) source=local")
+        let failed: (MacMicrophoneFailure) -> Void = { [weak self] failure in
+            guard let self, self.voiceLatchMacCaptureOperationID == opID, self.voiceLatchMacCaptureActive else { return }
+            self.failHandsFree(reason: failure.rawValue)
+        }
+        voiceLatchMacCapture.start(
+            input: input, operationID: opID, requireLocalInput: true,
+            onSamples: { [weak self] samples in
+                guard let self, self.voiceLatchMacCaptureOperationID == opID,
+                      self.voiceLatchMacCaptureActive, self.voiceGesture.phase == .handsFree else { return }
+                if !self.voiceLatchMacStarted {
+                    // Wait for actual local audio before starting the target. A missing
+                    // device or cancelled permission request must leave it untouched.
+                    guard self.voiceFnTapSession.startVoice() else {
+                        self.failHandsFree(reason: "trigger_unavailable")
+                        return
+                    }
+                    self.voiceLatchMacStarted = true
+                    AppLogger.shared.write("VOICE LATCH mac_mic_audio_active operation_id=\(opID)")
+                }
+                _ = self.voiceFnTapSession.receive(samples)
+            },
+            onFailure: failed,
+            completion: { failure in
+                if let failure { failed(failure) }
+            }
+        )
     }
 
-    /// Called for a STREAM_START while latched (a second press).
+    private func failHandsFree(reason: String) {
+        AppLogger.shared.write("VOICE LATCH hands_free result=cancelled reason=\(reason)")
+        endVoiceLatch(reason: "hands_free_unavailable")
+        voiceShortcutStatus = LocalizedMessage("voice_button.status.hands_free_unavailable")
+    }
+
     fileprivate func handleLatchedVoiceStreamStart(_ bridge: XiaomiBluetoothBridge) {
-        if let startedAt = voiceLatchStartedAt,
-           Date().timeIntervalSince(startedAt) < Self.voiceLatchFirstPressGuardSeconds {
-            return
-        }
-        AppLogger.shared.write("VOICE LATCH second_press source=atvv_stream_start")
-        endVoiceLatch(reason: "second_press_stream_start", isSecondPress: true)
+        guard voiceGesture.phase == .handsFree else { return }
+        handleLatchedVoicePress(source: "atvv_stream_start")
     }
 
-    /// The voice button was pressed again while latched.
     fileprivate func handleLatchedVoicePress(source: String) {
-        if voiceLatchKeyHeld {
-            return
-        }
-        if let startedAt = voiceLatchStartedAt,
-           Date().timeIntervalSince(startedAt) < Self.voiceLatchFirstPressGuardSeconds {
-            return
-        }
-        AppLogger.shared.write("VOICE LATCH second_press source=\(source)")
-        endVoiceLatch(reason: "second_press_\(source)", isSecondPress: true)
+        guard voiceGesture.phase == .handsFree else { return }
+        AppLogger.shared.write("VOICE LATCH stop_press source=\(source)")
+        endVoiceLatch(reason: "stop_press", isSecondPress: true)
     }
 
     fileprivate func endVoiceLatch(reason: String, isSecondPress: Bool = false) {
@@ -12836,12 +12840,13 @@ extension BridgeAppModel {
             voiceLatchEndedAt = Date()
         }
         let bridge = voiceLatchBridge
+        let trace = activeBluetoothVoiceTraceID
         let wasCapturingMacMic = voiceLatchMacCaptureActive
         voiceLatchMacCaptureActive = false
         resetVoiceLatchState()
 
         let finalizeStop = { [weak self, weak bridge] in
-            guard let self else { return }
+            guard let self, self.activeBluetoothVoiceTraceID == trace else { return }
             guard let bridge else {
                 AppLogger.shared.write("VOICE LATCH end reason=\(reason) result=no_bridge")
                 return
