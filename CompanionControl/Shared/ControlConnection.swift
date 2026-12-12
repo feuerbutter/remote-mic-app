@@ -31,13 +31,16 @@ enum ControlConnection {
         completion: @escaping (T?) -> Void
     ) {
         connection.receive(minimumIncompleteLength: 4, maximumLength: 4) { header, _, _, error in
-            guard error == nil, let header, let length = ControlFrame.payloadLength(header) else {
+            guard error == nil, let header,
+                  let length = ControlFrame.payloadLength(header, allowWatch: T.self == ControlRequest.self) else {
                 completion(nil)
                 return
             }
             connection.receive(minimumIncompleteLength: length, maximumLength: length) { payload, _, _, error in
                 guard error == nil, let payload, payload.count == length else { completion(nil); return }
-                completion(try? JSONDecoder().decode(T.self, from: payload))
+                guard let value = try? JSONDecoder().decode(T.self, from: payload),
+                      ControlFrame.validLength(length, for: value) else { completion(nil); return }
+                completion(value)
             }
         }
     }
@@ -121,13 +124,15 @@ final class ControlClientExchange {
         invitation: ControlInvitation,
         endpoint: NWEndpoint? = nil,
         voiceSource: VoiceSource? = nil,
-        bufferedWatch: Bool = false
+        bufferedWatch: Bool = false,
+        sequencedWatch: Bool = false
     ) {
         let destination = endpoint ?? .service(
             name: invitation.serviceName, type: ControlInvitation.serviceType, domain: "local.", interface: nil
         )
         connection = NWConnection(to: destination, using: ControlConnection.parameters(invitation))
-        request = ControlRequest(command, voiceSource: voiceSource, bufferedWatch: bufferedWatch)
+        request = ControlRequest(command, voiceSource: voiceSource, bufferedWatch: bufferedWatch,
+                                 sequencedWatch: sequencedWatch)
     }
 
     func start(completion: @escaping (ControlReply) -> Void) {
@@ -169,7 +174,9 @@ final class ControlClientExchange {
         self.completion = completion
         pendingRequest = request.id
         let timeout: Int
-        if self.request.bufferedWatch == true, case .endMacVoice = request.command {
+        if case .watchPacket(let packet) = request.command, case .end = packet.payload {
+            timeout = WatchVoiceTiming.drainSeconds
+        } else if self.request.bufferedWatch == true, case .endMacVoice = request.command {
             timeout = WatchVoiceTiming.drainSeconds
         } else { timeout = 5 }
         queue.asyncAfter(deadline: .now() + .seconds(timeout)) { [weak self] in

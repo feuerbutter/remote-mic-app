@@ -97,6 +97,8 @@ final class ControlHost: ObservableObject {
     // Only a negotiated Watch stream may reconnect after the phone suspends.
     // The dictation watchdog, focus checks and listener shutdown still apply.
     private var bufferedWatchID: UUID?
+    private var sequencedWatchID: UUID?
+    private var watchInbox = WatchVoiceInbox()
     private let actions: MacActions
     private let log = Logger(subsystem: "com.sayall.companion-control", category: "host")
 
@@ -205,6 +207,8 @@ final class ControlHost: ObservableObject {
         connections.removeAll()
         voiceStreams.removeAll()
         bufferedWatchID = nil
+        sequencedWatchID = nil
+        watchInbox = WatchVoiceInbox()
         actions.reset()
         if state != .stopped { log.info("listener operation_id=\(self.operation) stopped") }
         invitation = nil
@@ -245,7 +249,14 @@ final class ControlHost: ObservableObject {
             Task { @MainActor in
                 guard let self, self.connections[id] != nil else { return }
                 guard let request else { self.close(id); return }
-                guard self.allows(request, on: id) else { self.close(id); return }
+                guard self.allows(request, on: id) else {
+                    if case .watchPacket = request.command {
+                        ControlConnection.send(ControlReply.failure(.macVoiceInterrupted), on: connection) { _ in
+                            Task { @MainActor in self.close(id) }
+                        }
+                    } else { self.close(id) }
+                    return
+                }
                 if !self.receivedRequest {
                     self.receivedRequest = true
                     self.needsPairing = false
@@ -253,6 +264,10 @@ final class ControlHost: ObservableObject {
                     self.log.notice("listener operation_id=\(self.operation) authenticated_request")
                 }
                 let buffered = request.voiceSource == .watch && request.bufferedWatch == true
+                if case .watchPacket(let packet) = request.command {
+                    await self.receiveWatch(packet, id: id, connection: connection)
+                    return
+                }
                 if buffered, request.command != .startMacVoice, let session = self.bufferedWatchID {
                     self.voiceStreams[id] = session
                     self.log.notice("watch transport resumed")
@@ -274,7 +289,13 @@ final class ControlHost: ObservableObject {
                 if request.voiceSource != nil, case .macVoiceStarted(let session) = reply {
                     self.voiceStreams[id] = session
                     self.bufferedWatchID = buffered ? session : nil
-                    if buffered { reply = .bufferedWatchStarted(session) }
+                    self.sequencedWatchID = nil
+                    if buffered && request.sequencedWatch == true {
+                        self.sequencedWatchID = session
+                        self.watchInbox = WatchVoiceInbox()
+                        await self.watchInbox.begin(session)
+                        reply = .sequencedWatchStarted(session)
+                    } else if buffered { reply = .bufferedWatchStarted(session) }
                 }
                 if buffered || request.command == .startMacVoice {
                     let limit = buffered ? WatchVoiceTiming.sessionSeconds + 5 : 95
@@ -282,7 +303,8 @@ final class ControlHost: ObservableObject {
                 }
                 let keepReading: Bool
                 switch (request.command, reply) {
-                case (.startMacVoice, .macVoiceStarted), (.startMacVoice, .bufferedWatchStarted), (.macVoiceAudio, .accepted):
+                case (.startMacVoice, .macVoiceStarted), (.startMacVoice, .bufferedWatchStarted),
+                     (.startMacVoice, .sequencedWatchStarted), (.macVoiceAudio, .accepted):
                     keepReading = self.voiceStreams[id] != nil
                 default:
                     keepReading = false
@@ -293,6 +315,7 @@ final class ControlHost: ObservableObject {
                     Task { @MainActor in
                         guard let self, self.connections[id] != nil else { return }
                         if !sent, case .bufferedWatchStarted = response { self.bufferedWatchID = nil }
+                        if !sent, case .sequencedWatchStarted = response { self.bufferedWatchID = nil }
                         if sent && keepReading {
                             self.receive(id, on: connection)
                         } else {
@@ -304,8 +327,46 @@ final class ControlHost: ObservableObject {
         }
     }
 
+    // Preserve the sequence number all the way to the playback boundary.
+    // An authenticated replacement socket can obtain a pending or completed
+    // reply, even if the iPhone was suspended just as it sent the last batch.
+    private func receiveWatch(_ packet: WatchVoiceDelivery, id: UUID, connection: NWConnection) async {
+        if voiceStreams[id] == nil {
+            voiceStreams[id] = packet.session
+            log.notice("watch sequenced transport resumed packet=\(packet.index)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(WatchVoiceTiming.sessionSeconds)) { [weak self] in
+                self?.close(id)
+            }
+        }
+        let mode = dictationMode
+        let reply = await watchInbox.receive(packet) { [actions] command in
+            await actions.run(command, source: .watch, mode: mode, bufferedWatch: true)
+        }
+        guard connections[id] != nil else { return }
+        let reading: Bool
+        if case .audio = packet.payload, reply == .accepted {
+            reading = true
+        } else {
+            reading = false
+            log.notice("watch packet terminal index=\(packet.index) accepted=\(reply == .accepted)")
+        }
+        ControlConnection.send(reply, on: connection) { [weak self] sent in
+            Task { @MainActor in
+                guard let self, self.connections[id] != nil else { return }
+                if sent && reading { self.receive(id, on: connection) }
+                else { self.close(id) }
+            }
+        }
+    }
+
     private func allows(_ request: ControlRequest, on connection: UUID) -> Bool {
+        if case .watchPacket(let packet) = request.command {
+            guard packet.sequenced == true, packet.session == sequencedWatchID else { return false }
+            if let stream = voiceStreams[connection] { return stream == packet.session && request.voiceSource == nil }
+            return request.voiceSource == .watch && request.bufferedWatch == true
+        }
         if let session = voiceStreams[connection] {
+            guard session != sequencedWatchID else { return false }
             switch request.command {
             case .macVoiceAudio(let id, _), .finishMacVoice(let id), .cancelMacVoice(let id), .endMacVoice(let id, _):
                 return session == id && request.voiceSource == nil
@@ -317,7 +378,8 @@ final class ControlHost: ObservableObject {
             guard request.voiceSource == .watch else { return false }
             switch request.command {
             case .startMacVoice: return true
-            case .macVoiceAudio(let id, _), .endMacVoice(let id, _): return bufferedWatchID == id
+            case .macVoiceAudio(let id, _), .endMacVoice(let id, _):
+                return bufferedWatchID == id && sequencedWatchID != id
             default: return false
             }
         }
@@ -351,6 +413,7 @@ private extension ControlCommand {
         case .finishMacVoice: return "mac_voice_finish"
         case .cancelMacVoice: return "mac_voice_cancel"
         case .endMacVoice: return "mac_voice_end"
+        case .watchPacket: return "watch_packet"
         }
     }
 }

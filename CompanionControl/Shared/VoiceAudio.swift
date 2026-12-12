@@ -9,6 +9,12 @@ final class VoicePacketBuffer {
     private let wake: AsyncStream<Void>.Continuation
     private let lock = NSLock()
     private var pending = Data()
+    private var recordedBytes = 0
+    var recordedFrames: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedBytes / 2
+    }
     private var first = true
     private var ended = false
     private let maximumPending = Int(MacVoiceAudio.sampleRate) * 2 * 90
@@ -22,6 +28,7 @@ final class VoicePacketBuffer {
         defer { lock.unlock() }
         guard !ended, data.count <= maximumPending - pending.count else { return false }
         pending.append(data)
+        recordedBytes += data.count
         if pending.count >= minimum { wake.yield(()) }
         return true
     }
@@ -120,7 +127,7 @@ final class VoicePCMEncoder {
 
 /// Binary Watch Connectivity messages avoid base64 and carry more audio per round trip
 /// when the link falls behind. Compression is lossless and optional.
-struct WatchVoiceBatch: Codable {
+struct WatchVoiceBatch: Codable, Equatable, Sendable {
     static let maximumPCM = 48_000
     static let maximumWire = maximumPCM + 512
     let session: UUID
@@ -170,6 +177,7 @@ struct WatchVoiceBatch: Codable {
 struct WatchVoiceReady: Codable {
     let session: UUID
     let buffered: Bool?
+    var sequenced: Bool?
 }
 
 // The microphone stops at 90 s. A wrist-down interval may require transferring
@@ -189,14 +197,15 @@ enum WatchVoiceTiming {
     }
 }
 
-struct WatchVoiceDelivery: Codable, Sendable {
-    enum Payload: Codable, Sendable {
+struct WatchVoiceDelivery: Codable, Equatable, Sendable {
+    enum Payload: Codable, Equatable, Sendable {
         case audio(WatchVoiceBatch)
         case end(UUID, VoiceCaptureReport)
     }
 
     let index: Int
     let payload: Payload
+    var sequenced: Bool?
 
     var session: UUID {
         switch payload {
@@ -236,7 +245,11 @@ struct WatchVoiceDelivery: Codable, Sendable {
                 }
                 send(wire) { bytes in
                     guard let bytes else { return }
-                    sink.yield((try? JSONDecoder().decode(ControlReply.self, from: bytes)) ?? .failure(.invalidRequest))
+                    let reply = (try? JSONDecoder().decode(ControlReply.self, from: bytes)) ?? .failure(.invalidRequest)
+                    // The Mac itself acknowledges these sequence numbers, including
+                    // Stop. If its reply is lost, resending cannot repeat playback.
+                    if sequenced == true && reply == .failure(.unreachable) { return }
+                    sink.yield(reply)
                 }
                 do { try await Task.sleep(for: interval) } catch { return }
             }

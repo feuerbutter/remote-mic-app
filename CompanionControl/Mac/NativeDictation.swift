@@ -179,7 +179,16 @@ final class NativeDictation {
     func end(id: UUID, report: VoiceCaptureReport) async -> ControlReply {
         guard let active = session, active.id == id else { return .failure(.macVoiceInterrupted) }
         logger.notice("capture source=\(active.source, privacy: .public) build=\(report.build, privacy: .public) port=\(report.port.rawValue, privacy: .public) rate=\(report.rate, privacy: .public) frames=\(report.inputFrames, privacy: .public) input_peak=\(report.inputPeak, privacy: .public) pcm_peak=\(report.pcmPeak, privacy: .public) reason=\(report.reason.rawValue, privacy: .public)")
-        if report.reason == .finished { return await finish(id: id) }
+        if report.reason == .finished {
+            if active.buffered, let expected = report.pcmFrames {
+                logger.notice("watch frames captured=\(expected) scheduled=\(active.scheduled)")
+                guard expected == active.scheduled else {
+                    abort(active, reason: "missing_watch_frames")
+                    return .failure(.macVoiceInterrupted)
+                }
+            }
+            return await finish(id: id)
+        }
         abort(active, reason: report.reason.rawValue)
         return report.reason.failure.map(ControlReply.failure) ?? .accepted
     }

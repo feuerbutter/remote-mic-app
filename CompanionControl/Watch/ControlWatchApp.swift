@@ -19,6 +19,7 @@ private struct WatchRemoteView: View {
     @ObservedObject private var relay = WatchRelay.shared
     @State private var crownOffset = 0.0
     @State private var busy = false
+    @State private var confirmingCancel = false
     @State private var message: LocalizedStringKey?
     @State private var appChoices: [RemoteAppSelection] = []
 
@@ -26,9 +27,17 @@ private struct WatchRemoteView: View {
         GeometryReader { display in
             VStack(spacing: 5) {
                 remotePad(width: display.size.width - 12, rowHeight: rowHeight(for: display.size.height))
-                if busy || (voice.isActive && !voice.listening) { ProgressView().controlSize(.mini) }
+                if busy || voice.phase == .starting { ProgressView().controlSize(.mini) }
                 if let message = status {
-                    Text(message).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    HStack(spacing: 3) {
+                        Text(message).lineLimit(2)
+                        if voice.listening {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                Text(verbatim: "\(voice.recordedSeconds)s").monospacedDigit()
+                            }
+                        }
+                    }
+                    .font(.caption2).foregroundStyle(.secondary).minimumScaleFactor(0.75)
                 }
             }
             .padding(.horizontal, 6)
@@ -36,6 +45,13 @@ private struct WatchRemoteView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: .horizontal)
+        .confirmationDialog("Cancel dictation", isPresented: $confirmingCancel) {
+            Button("Cancel dictation", role: .destructive) {
+                guard voice.phase == .finishing else { return }
+                voice.cancelTransfer()
+                relay.cancelPending()
+            }
+        }
         .sheet(isPresented: Binding(
             get: { !appChoices.isEmpty },
             set: { if !$0 { appChoices = [] } }
@@ -49,15 +65,14 @@ private struct WatchRemoteView: View {
     }
 
     private var status: LocalizedStringKey? {
-        if voice.isActive && relay.waiting {
-            return voice.listening ? "Recording on Watch" : "Finishing on Mac…"
-        }
+        if voice.listening { return "Recording on Watch" }
+        if voice.phase == .finishing { return "Finishing on Mac…" }
         return voice.message ?? message
     }
 
     private func rowHeight(for displayHeight: CGFloat) -> CGFloat {
         let statusHeight: CGFloat = status == nil ? 0 : 32
-        let progressHeight: CGFloat = busy || (voice.isActive && !voice.listening) ? 19 : 0
+        let progressHeight: CGFloat = busy || voice.phase == .starting ? 19 : 0
         return max(35, (displayHeight - 18 - statusHeight - progressHeight) / 3)
     }
 
@@ -74,15 +89,21 @@ private struct WatchRemoteView: View {
                     key(.previousPage, height: rowHeight)
                     key(.nextPage, height: rowHeight)
                     key(.newLine, height: rowHeight)
-                    RemoteKey(
-                        title: voice.listening ? "Stop dictation" : "Start Mac dictation",
-                        symbol: voice.listening ? "stop.fill" : "mic.fill",
-                        height: rowHeight, prominent: voice.listening
-                    ) {
-                        message = nil
-                        voice.toggle(using: WatchRelay.shared.send)
+                    if voice.phase == .finishing && relay.canCancel {
+                        RemoteKey(title: "Cancel dictation", symbol: "xmark", height: rowHeight) {
+                            confirmingCancel = true
+                        }
+                    } else {
+                        RemoteKey(
+                            title: voice.listening ? "Stop dictation" : "Start Mac dictation",
+                            symbol: voice.listening ? "stop.fill" : "mic.fill",
+                            height: rowHeight, prominent: voice.listening
+                        ) {
+                            message = nil
+                            voice.toggle(using: WatchRelay.shared.send)
+                        }
+                        .disabled(voice.isActive && !voice.listening)
                     }
-                    .disabled(voice.isActive && !voice.listening)
                     RemoteKey(title: "Enter", symbol: "checkmark", height: rowHeight, prominent: true) {
                         send(.action(.enter))
                     }
@@ -135,7 +156,7 @@ private struct WatchRemoteView: View {
             switch reply {
             case .appList(let choices):
                 appChoices = choices
-            case .appSelection, .dictationTarget, .macVoiceStarted, .bufferedWatchStarted:
+            case .appSelection, .dictationTarget, .macVoiceStarted, .bufferedWatchStarted, .sequencedWatchStarted:
                 message = ControlFailure.invalidRequest.message
             case .accepted:
                 break
@@ -154,7 +175,25 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
     @MainActor private var numberedSession: UUID?
     @MainActor private var nextIndex = 0
     @MainActor private var recoveryDeadline: ContinuousClock.Instant?
-    @MainActor @Published private(set) var waiting = false
+    @MainActor @Published private var pendingSession: UUID?
+    @MainActor var canCancel: Bool { pendingSession != nil }
+
+    @MainActor
+    func cancelPending() {
+        guard let id = pendingSession else { return }
+        Task { await release(id) }
+    }
+
+    @MainActor
+    private func release(_ id: UUID) async {
+        let request = ControlRequest(.cancelMacVoice(id), voiceSource: .watch, sequencedWatch: true)
+        guard let data = try? JSONEncoder().encode(request) else { return }
+        let result = await withCheckedContinuation { continuation in
+            transmit(data) { continuation.resume(returning: $0) }
+        }
+        if let result, (try? JSONDecoder().decode(ControlReply.self, from: result)) == .accepted,
+           pendingSession == id { pendingSession = nil }
+    }
 
     func activate() {
         guard WCSession.isSupported() else { return }
@@ -173,19 +212,19 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
 
     @MainActor
     private func deliver(_ payload: WatchVoiceDelivery.Payload) async -> ControlReply? {
-        let delivery = WatchVoiceDelivery(index: nextIndex, payload: payload)
+        var delivery = WatchVoiceDelivery(index: nextIndex, payload: payload)
+        if pendingSession == delivery.session { delivery.sequenced = true }
         nextIndex += 1
         var deadline = recoveryDeadline
         if case .end = payload, deadline != nil {
             deadline = .now.advanced(by: .seconds(WatchVoiceTiming.drainSeconds))
         }
-        defer { waiting = false }
-        return await delivery.transmit(retryUntil: deadline, onWaiting: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.nextIndex == delivery.index + 1 else { return }
-                self.waiting = true
-            }
-        }, send: transmit)
+        let reply = await delivery.transmit(retryUntil: deadline, send: transmit)
+        if !Task.isCancelled && pendingSession == delivery.session {
+            if reply != .accepted { cancelPending() }
+            else if case .end = payload { pendingSession = nil }
+        }
+        return reply
     }
 
     @MainActor
@@ -204,7 +243,9 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             return await deliver(.end(id, report))
         default:
             let start = command == .startMacVoice
-            let request = ControlRequest(command, voiceSource: start ? .watch : nil, bufferedWatch: start)
+            if start, let old = pendingSession { await release(old) }
+            let request = ControlRequest(command, voiceSource: start ? .watch : nil, bufferedWatch: start,
+                                         sequencedWatch: start)
             guard let bytes = try? JSONEncoder().encode(request),
                   bytes.count <= ControlFrame.maximumLength else { return .failure(.invalidRequest) }
             data = bytes
@@ -219,6 +260,7 @@ private final class WatchRelay: NSObject, ObservableObject, WCSessionDelegate {
             if let ready = try? JSONDecoder().decode(WatchVoiceReady.self, from: reply) {
                 nextIndex = 0
                 numberedSession = ready.session
+                pendingSession = ready.sequenced == true ? ready.session : nil
                 if ready.buffered == true {
                     recoveryDeadline = .now.advanced(by: .seconds(WatchVoiceTiming.deliverySeconds))
                 }

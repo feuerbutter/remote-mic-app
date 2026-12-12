@@ -49,12 +49,13 @@ final class PhoneRelay: NSObject, WCSessionDelegate {
 
     func send(
         _ command: ControlCommand, using invitation: ControlInvitation? = nil, source: VoiceSource = .phone,
-        bufferedWatch: Bool = false
+        bufferedWatch: Bool = false, sequencedWatch: Bool = false
     ) async -> ControlReply {
         switch command {
         case .startMacVoice:
             guard let invitation = invitation ?? pairing else { return .failure(.unpaired) }
-            return await voiceRelay.start(source: source, invitation: invitation, buffered: bufferedWatch)
+            return await voiceRelay.start(source: source, invitation: invitation, buffered: bufferedWatch,
+                                          sequenced: sequencedWatch)
         case .macVoiceAudio, .finishMacVoice, .cancelMacVoice, .endMacVoice:
             return await voiceRelay.send(command, source: source)
         default:
@@ -82,6 +83,11 @@ final class PhoneRelay: NSObject, WCSessionDelegate {
             if data.count <= WatchVoiceBatch.maximumWire,
                let delivery = try? PropertyListDecoder().decode(WatchVoiceDelivery.self, from: data) {
                 Task {
+                    if delivery.sequenced == true {
+                        let reply = await voiceRelay.forward(delivery)
+                        replyHandler((try? encoder.encode(reply)) ?? Data())
+                        return
+                    }
                     let reply = await inbox.receive(delivery) { [voiceRelay] command in
                         await voiceRelay.send(command, source: .watch)
                     }
@@ -114,7 +120,17 @@ final class PhoneRelay: NSObject, WCSessionDelegate {
         }
         Task {
             let numbered = request.voiceSource == .watch
-            let reply = await send(request.command, source: .watch, bufferedWatch: numbered && request.bufferedWatch == true)
+            if request.sequencedWatch == true, case .cancelMacVoice(let session) = request.command {
+                await voiceRelay.abandon(session)
+                send(request.command) { reply in replyHandler((try? encoder.encode(reply)) ?? Data()) }
+                return
+            }
+            let reply = await send(request.command, source: .watch, bufferedWatch: numbered && request.bufferedWatch == true,
+                                   sequencedWatch: numbered && request.sequencedWatch == true)
+            if case .sequencedWatchStarted(let id) = reply {
+                replyHandler((try? encoder.encode(WatchVoiceReady(session: id, buffered: true, sequenced: true))) ?? Data())
+                return
+            }
             if case .bufferedWatchStarted(let id) = reply {
                 await inbox.begin(id)
                 replyHandler((try? encoder.encode(WatchVoiceReady(session: id, buffered: true))) ?? Data())
@@ -167,8 +183,9 @@ private actor PhoneVoiceRelay {
     }
 
     private var streams: [VoiceSource: Stream] = [:]
+    private var forwarding: (session: UUID, index: Int, task: Task<ControlReply, Never>)?
 
-    func start(source: VoiceSource, invitation: ControlInvitation, buffered: Bool) async -> ControlReply {
+    func start(source: VoiceSource, invitation: ControlInvitation, buffered: Bool, sequenced: Bool) async -> ControlReply {
         if let current = streams[source] {
             guard current.lastActivity.duration(to: .now) > .seconds(9) else {
                 return .failure(.macVoiceBusy)
@@ -177,7 +194,7 @@ private actor PhoneVoiceRelay {
         }
 
         let client = ControlClientExchange(.startMacVoice, invitation: invitation, voiceSource: source,
-                                           bufferedWatch: buffered)
+                                           bufferedWatch: buffered, sequencedWatch: sequenced)
         streams[source] = Stream(client: client)
         if source == .watch {
             let activity = await WatchRelayActivity()
@@ -192,14 +209,67 @@ private actor PhoneVoiceRelay {
         }
         guard streams[source]?.client === client else { return .failure(.macVoiceInterrupted) }
         switch reply {
-        case .macVoiceStarted(let session), .bufferedWatchStarted(let session):
+        case .macVoiceStarted(let session), .bufferedWatchStarted(let session), .sequencedWatchStarted(let session):
             streams[source]?.session = session
-            streams[source]?.buffered = reply == .bufferedWatchStarted(session)
+            streams[source]?.buffered = reply != .macVoiceStarted(session)
             streams[source]?.lastActivity = .now
             streams[source]?.idleCheck = Task { [weak self] in await self?.expireIdle(session, source: source) }
         default:
             close(client, source: source)
         }
+        return reply
+    }
+
+    func abandon(_ session: UUID) {
+        if let stream = streams[.watch], stream.session == session { close(stream.client, source: .watch) }
+    }
+
+    // The Mac owns the acknowledgement. Even a relaunched phone can forward
+    // the same batch safely, without needing its previous socket or counters.
+    func forward(_ delivery: WatchVoiceDelivery) async -> ControlReply {
+        if let pending = forwarding {
+            guard pending.session == delivery.session, pending.index == delivery.index else {
+                return .failure(.unreachable)
+            }
+            return await pending.task.value
+        }
+        let task = Task { await self.forwardOnce(delivery) }
+        forwarding = (delivery.session, delivery.index, task)
+        let reply = await task.value
+        forwarding = nil
+        return reply
+    }
+
+    private func forwardOnce(_ delivery: WatchVoiceDelivery) async -> ControlReply {
+        let command = ControlCommand.watchPacket(delivery)
+        let old = streams[.watch]
+        if let old, old.session != delivery.session { return .failure(.macVoiceInterrupted) }
+        let client: ControlClientExchange
+        let reconnect: Bool
+        if let old, old.lastActivity.duration(to: .now) < .seconds(4) {
+            client = old.client
+            reconnect = false
+        } else {
+            guard let invitation = PhoneRelay.shared.pairing else { return .failure(.unpaired) }
+            old?.client.cancel()
+            client = ControlClientExchange(command, invitation: invitation, voiceSource: .watch, bufferedWatch: true)
+            reconnect = true
+            if old != nil {
+                streams[.watch]?.client = client
+            } else {
+                let session = delivery.session
+                streams[.watch] = Stream(client: client, buffered: true, session: session)
+                streams[.watch]?.idleCheck = Task { [weak self] in await self?.expireIdle(session, source: .watch) }
+            }
+        }
+        streams[.watch]?.lastActivity = .now
+        let reply: ControlReply = await withCheckedContinuation { continuation in
+            let done: (ControlReply) -> Void = { continuation.resume(returning: $0) }
+            if reconnect { client.start(completion: done) }
+            else { client.sendNext(command, completion: done) }
+        }
+        if case .audio = delivery.payload, reply == .accepted { return reply }
+        close(client, source: .watch)
         return reply
     }
 

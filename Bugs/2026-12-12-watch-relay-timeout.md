@@ -15,3 +15,11 @@ The short retries in build 11 still failed on physical hardware. Two sessions st
 Build 12 negotiates buffering across all three devices. The Watch keeps microphone capture separate from message acknowledgement. A single ordered sender retries the current batch until the bounded recovery deadline. The phone reauthenticates before a fresh packet after a gap exceeding five seconds. An ambiguous Mac response is never replayed. Only the same Watch session can reattach. Focus changes, a different virtual input and listener shutdown still abort it. The Mac accepts the backlog without forcing the Watch to wait for real-time playback on every packet. A normal Stop waits for the scheduled audio to drain. The 90-second capture cap stays in place. A missing phone, failed Mac or interrupted microphone can still end a recording.
 
 The synthetic wrist-down test buffers 40 seconds and a two-byte tail through four missed attempts and compares the received bytes. It also checks idle expiry and the playback grace period. A timed device run and final text are separate acceptance checks.
+
+## Missing Stop and busy state
+
+A physical build 12 test resumed twice and delivered about 44 seconds of audio. The Mac had no remaining scheduled audio but never received a terminal report. It rejected another start until the idle deadline. These observations establish missing delivery. They do not identify the last failing hop or prove when the microphone stopped.
+
+With build 13 on both mobile devices and the matching host, all three peers negotiate numbered delivery through to the Mac. The phone forwards a complete Watch batch in one authenticated request. The Mac splits it only after checking the session and sequence number, and remembers the most recent result through Stop. An ambiguous transport failure can now be retried without duplicate playback. The Watch shows captured seconds and has a confirmed cancel action while finishing. A cancelled session can be released by ID over a fresh connection. A missing or expired session returns a terminal error. Old builds use the prior protocol.
+
+The tests intentionally lose the Mac reply to each batch and Stop, and compare every delivered byte and the number of submissions. Run the physical test separately to check the actual phone wakeup, elapsed capture time, complete text and immediate reuse.

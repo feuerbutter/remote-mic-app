@@ -90,6 +90,8 @@ final class MacActions {
             return await nativeDictation.end(id: id, report: report)
         case .startMacVoice:
             return await nativeDictation.start(source: source, mode: mode, bufferedWatch: bufferedWatch)
+        case .watchPacket:
+            return .failure(.invalidRequest) // Handled by the authenticated stream inbox.
         case let .macVoiceAudio(id, data):
             return await nativeDictation.append(data, id: id)
         case let .finishMacVoice(id):

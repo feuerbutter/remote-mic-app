@@ -23,6 +23,7 @@ enum ControlCommand: Codable, Equatable, Sendable {
     case finishMacVoice(UUID)
     case cancelMacVoice(UUID)
     case endMacVoice(UUID, VoiceCaptureReport)
+    case watchPacket(WatchVoiceDelivery)
 }
 
 enum VoiceInputPort: String, Codable, Sendable { case builtIn, other, unavailable }
@@ -49,6 +50,7 @@ struct VoiceCaptureReport: Codable, Equatable, Sendable {
     let inputPeak: Int
     let pcmPeak: Int
     let reason: VoiceEndReason
+    var pcmFrames: Int?
 }
 
 enum VoiceSource: String, Codable, Sendable {
@@ -68,6 +70,7 @@ enum ControlReply: Codable, Equatable, Sendable {
     case dictationTarget(UUID)
     case macVoiceStarted(UUID)
     case bufferedWatchStarted(UUID)
+    case sequencedWatchStarted(UUID)
     case appSelection(RemoteAppSelection)
     case appList([RemoteAppSelection])
     case failure(ControlFailure)
@@ -119,14 +122,17 @@ struct ControlRequest: Codable, Sendable {
     let command: ControlCommand
     let voiceSource: VoiceSource?
     let bufferedWatch: Bool?
+    let sequencedWatch: Bool?
 
-    private enum CodingKeys: String, CodingKey { case version, id, command, voiceSource, bufferedWatch }
+    private enum CodingKeys: String, CodingKey { case version, id, command, voiceSource, bufferedWatch, sequencedWatch }
 
-    init(_ command: ControlCommand, voiceSource: VoiceSource? = nil, bufferedWatch: Bool = false) {
+    init(_ command: ControlCommand, voiceSource: VoiceSource? = nil, bufferedWatch: Bool = false,
+         sequencedWatch: Bool = false) {
         id = UUID()
         self.command = command
         self.voiceSource = voiceSource
         self.bufferedWatch = bufferedWatch ? true : nil
+        self.sequencedWatch = sequencedWatch ? true : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -138,6 +144,7 @@ struct ControlRequest: Codable, Sendable {
         command = try fields.decode(ControlCommand.self, forKey: .command)
         voiceSource = try fields.decodeIfPresent(VoiceSource.self, forKey: .voiceSource)
         bufferedWatch = try fields.decodeIfPresent(Bool.self, forKey: .bufferedWatch)
+        sequencedWatch = try fields.decodeIfPresent(Bool.self, forKey: .sequencedWatch)
     }
 }
 
@@ -166,11 +173,15 @@ struct ControlInvitation: Equatable {
 
 enum ControlFrame {
     static let maximumLength = 32_768
+    // One 48 kB Watch batch plus base64 and the command envelope.
+    static let maximumWatchLength = 65_536
     static let maximumTextBytes = 2_000
 
     static func encode<T: Encodable>(_ value: T) throws -> Data {
-        let payload = try JSONEncoder().encode(value)
-        guard !payload.isEmpty, payload.count <= maximumLength else { throw ControlFailure.invalidRequest }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let payload = try encoder.encode(value)
+        guard !payload.isEmpty, validLength(payload.count, for: value) else { throw ControlFailure.invalidRequest }
         var size = UInt32(payload.count).bigEndian
         var frame = withUnsafeBytes(of: &size) { Data($0) }
         frame.append(payload)
@@ -195,9 +206,16 @@ enum ControlFrame {
         return .appList(choices)
     }
 
-    static func payloadLength(_ header: Data) -> Int? {
+    static func validLength<T>(_ size: Int, for value: T) -> Bool {
+        if let request = value as? ControlRequest, case .watchPacket = request.command {
+            return size <= maximumWatchLength
+        }
+        return size <= maximumLength
+    }
+
+    static func payloadLength(_ header: Data, allowWatch: Bool = false) -> Int? {
         guard header.count == 4 else { return nil }
         let size = header.reduce(0) { ($0 << 8) | Int($1) }
-        return (1...maximumLength).contains(size) ? size : nil
+        return (1...(allowWatch ? maximumWatchLength : maximumLength)).contains(size) ? size : nil
     }
 }

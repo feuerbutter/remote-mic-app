@@ -10,9 +10,11 @@ final class LiveDictation: ObservableObject {
     @Published private(set) var message: LocalizedStringKey?
     private var microphone: LiveMicrophone?
     private var cancelReason: VoiceEndReason?
+    private var recordingTask: Task<Void, Never>?
 
     var isActive: Bool { phase != .idle }
     var listening: Bool { phase == .listening }
+    var recordedSeconds: Int { (microphone?.packets.recordedFrames ?? 0) / Int(MacVoiceAudio.sampleRate) }
 
     func toggle(using send: @escaping (ControlCommand) async -> ControlReply?) {
         if listening {
@@ -24,8 +26,17 @@ final class LiveDictation: ObservableObject {
         phase = .starting
         message = nil
         cancelReason = nil
-        Task { await run(send) }
+        recordingTask = Task { await run(send) }
     }
+
+    #if os(watchOS)
+    func cancelTransfer() {
+        guard phase == .finishing else { return }
+        cancelReason = .cancelled
+        message = "Dictation canceled."
+        recordingTask?.cancel()
+    }
+    #endif
 
     func cancel(_ reason: VoiceEndReason = .cancelled) {
         guard isActive else { return }
@@ -39,6 +50,7 @@ final class LiveDictation: ObservableObject {
         defer {
             capture.stop()
             microphone = nil
+            recordingTask = nil
             phase = .idle
         }
         guard await AVAudioApplication.requestRecordPermission() else {
@@ -74,6 +86,7 @@ final class LiveDictation: ObservableObject {
             while cancelReason == nil, capture.failure == nil, let data = capture.packets.pop(upTo: batchLimit) {
                 firstAudioDeadline.cancel()
                 let reply = await send(.macVoiceAudio(id, data))
+                if Task.isCancelled { return }
                 if reply != .accepted {
                     capture.stop()
                     let report = capture.report(reason: .linkFailure)
@@ -88,6 +101,7 @@ final class LiveDictation: ObservableObject {
         let reason = cancelReason ?? capture.failure ?? .finished
         let report = capture.report(reason: reason)
         let end = await send(.endMacVoice(id, report))
+        if Task.isCancelled { return }
         if let failure = reason.failure { message = failure.message }
         else if cancelReason == nil && end != .accepted { showFailure(end) }
     }
@@ -244,7 +258,8 @@ private final class LiveMicrophone: NSObject {
         let report = VoiceCaptureReport(
             build: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0,
             port: inputPort, rate: Int(format?.sampleRate ?? 0), inputFrames: encoder?.inputFrames ?? 0,
-            inputPeak: encoder?.inputPeak ?? 0, pcmPeak: encoder?.pcmPeak ?? 0, reason: reason
+            inputPeak: encoder?.inputPeak ?? 0, pcmPeak: encoder?.pcmPeak ?? 0, reason: reason,
+            pcmFrames: packets.recordedFrames
         )
         log.notice("capture ended reason=\(reason.rawValue, privacy: .public) port=\(report.port.rawValue, privacy: .public) frames=\(report.inputFrames, privacy: .public) input_peak=\(report.inputPeak, privacy: .public) pcm_peak=\(report.pcmPeak, privacy: .public)")
         return report

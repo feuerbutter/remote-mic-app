@@ -70,8 +70,15 @@ final class VoiceAudioTests: XCTestCase {
         let wire = try XCTUnwrap(WatchVoiceBatch(session: UUID(), pcm: pcm)).encoded()
         XCTAssertLessThanOrEqual(wire.count, WatchVoiceBatch.maximumWire)
         XCTAssertEqual(try PropertyListDecoder().decode(WatchVoiceBatch.self, from: wire).decodedPCM(), pcm)
-        let packet = WatchVoiceDelivery(index: 450, payload: .audio(try XCTUnwrap(WatchVoiceBatch(session: UUID(), pcm: pcm))))
+        let packet = WatchVoiceDelivery(index: 450, payload: .audio(try XCTUnwrap(WatchVoiceBatch(session: UUID(), pcm: pcm))),
+                                        sequenced: true)
         XCTAssertLessThanOrEqual(try packet.encoded().count, WatchVoiceBatch.maximumWire)
+        let frame = try ControlFrame.encode(ControlRequest(.watchPacket(packet), voiceSource: .watch, bufferedWatch: true))
+        XCTAssertNil(ControlFrame.payloadLength(frame.prefix(4)))
+        XCTAssertEqual(ControlFrame.payloadLength(frame.prefix(4), allowWatch: true), frame.count - 4)
+        let request = try JSONDecoder().decode(ControlRequest.self, from: frame.dropFirst(4))
+        XCTAssertEqual(request.command, .watchPacket(packet))
+        XCTAssertThrowsError(try ControlFrame.encode(ControlRequest(.macVoiceAudio(packet.session, pcm))))
     }
 
     private actor Sink {
@@ -129,6 +136,51 @@ final class VoiceAudioTests: XCTestCase {
         let received = await sink.bytes
         let stops = await sink.stops
         XCTAssertEqual(received, pcm)
+        XCTAssertEqual(stops, 1)
+    }
+
+    func testPhoneLosingMacAcknowledgementsCanRetryWholeBatchAndStop() async throws {
+        let session = UUID()
+        let inbox = WatchVoiceInbox()
+        await inbox.begin(session)
+        let sink = Sink()
+        let pcm = Data((0..<48_000).map { UInt8(truncatingIfNeeded: $0) })
+        let queue = VoicePacketBuffer()
+        XCTAssertTrue(queue.append(pcm))
+        queue.finish()
+        var payloads = [WatchVoiceDelivery.Payload]()
+        while let data = queue.pop(upTo: WatchVoiceBatch.maximumPCM) {
+            payloads.append(.audio(try XCTUnwrap(WatchVoiceBatch(session: session, pcm: data))))
+        }
+        XCTAssertEqual(payloads.count, 2) // Short first packet followed by a larger batch.
+        let report = VoiceCaptureReport(build: 13, port: .builtIn, rate: 48_000, inputFrames: 72_000, inputPeak: 200,
+                                        pcmPeak: 200, reason: .finished, pcmFrames: queue.recordedFrames)
+        XCTAssertEqual(report.pcmFrames, 24_000)
+        payloads.append(.end(session, report))
+        for (number, payload) in payloads.enumerated() {
+            let packet = WatchVoiceDelivery(index: number, payload: payload, sequenced: true)
+            var attempts = 0
+            let reply = await packet.transmit(interval: .milliseconds(80)) { wire, callback in
+                attempts += 1
+                let first = attempts == 1
+                do {
+                    let received = try PropertyListDecoder().decode(WatchVoiceDelivery.self, from: wire)
+                    let frame = try ControlFrame.encode(ControlRequest(.watchPacket(received), voiceSource: .watch,
+                                                                       bufferedWatch: true))
+                    let decoded = try JSONDecoder().decode(ControlRequest.self, from: frame.dropFirst(4))
+                    guard case .watchPacket(let delivery) = decoded.command else { return XCTFail("Missing packet") }
+                    Task {
+                        let mac = await inbox.receive(delivery) { await sink.forward($0) }
+                        callback(try? JSONEncoder().encode(first ? ControlReply.failure(.unreachable) : mac))
+                    }
+                } catch { XCTFail("Watch packet encoding failed: \(error)") }
+            }
+            XCTAssertEqual(reply, .accepted)
+            XCTAssertEqual(attempts, 2)
+        }
+        let played = await sink.bytes
+        let stops = await sink.stops
+        XCTAssertEqual(played, pcm)
         XCTAssertEqual(stops, 1)
     }
 
