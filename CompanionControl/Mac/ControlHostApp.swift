@@ -30,10 +30,12 @@ public final class CompanionRemoteWindow {
     private var window: NSWindow?
 
     public init(syntheticEventMarker: Int64, setPowerInput: @escaping (Bool) -> Bool,
+                canStartDictation: @escaping () -> Bool = { true },
                 onDictationActivityChanged: @escaping (Bool) -> Void) {
         host = ControlHost(
             syntheticEventMarker: syntheticEventMarker,
             setPowerInput: setPowerInput,
+            canStartDictation: canStartDictation,
             onDictationActivityChanged: onDictationActivityChanged
         )
         host.onNeedsAttention = { [weak self] in self?.show() }

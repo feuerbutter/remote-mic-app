@@ -6,6 +6,40 @@ import XCTest
 
 final class ControlProtocolTests: XCTestCase {
     @MainActor
+    func testCompanionCannotToggleARecordingOwnedByTheRemote() async throws {
+        let service = "com.sayall.control.test.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: service))
+        var changes = [Bool]()
+        var checks = 0
+        let host = ControlHost(store: MacPairingStore(service: service), defaults: defaults,
+                               canStartDictation: { checks += 1; return false },
+                               onDictationActivityChanged: { changes.append($0) })
+        defer {
+            host.stop()
+            defaults.removePersistentDomain(forName: service)
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword,
+                           kSecAttrService as String: service] as CFDictionary)
+        }
+        host.start()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while host.state == .starting && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let invitation = try XCTUnwrap(host.invitation)
+        for source in [VoiceSource.watch, .phone] {
+            let client = ControlClientExchange(.startMacVoice, invitation: invitation, voiceSource: source,
+                                               bufferedWatch: source == .watch, sequencedWatch: source == .watch)
+            let response = await withCheckedContinuation { continuation in
+                client.start { continuation.resume(returning: $0) }
+            }
+            client.cancel()
+            XCTAssertEqual(response, .failure(.macVoiceBusy))
+        }
+        XCTAssertEqual(checks, 2)
+        XCTAssertTrue(changes.isEmpty)
+    }
+
+    @MainActor
     func testPowerReusesPairingAcrossHostsAndResetRevokesIt() async throws {
         let name = "com.sayall.control.test.\(UUID())"
         let store = MacPairingStore(service: name)

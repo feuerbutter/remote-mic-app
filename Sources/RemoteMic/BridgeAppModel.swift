@@ -7293,6 +7293,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private func beginAppleRemoteVoice(for device: SiriRemoteDeviceIdentity) {
+        guard !companionDictationActive else { return }
         guard !macMicrophoneState.isActive else {
             AppLogger.shared.write("APPLE REMOTE VOICE phase=rejected reason=mac_microphone_busy")
             return
@@ -7995,6 +7996,10 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         _ bridge: XiaomiBluetoothBridge, identifier: UUID, diagnostic: ATVVAudioDiagnostics,
         replayReleasedVoiceKey: Bool = false
     ) {
+        guard !companionDictationActive else {
+            rejectBluetoothVoice(bridge, diagnostic: diagnostic, reason: "companion_dictation_active")
+            return
+        }
         if isOnboardingXiaomiSelectionLocked,
            let selectedModel = settings.onboardingXiaomiRemoteModel,
            let profileID = registerBluetoothBridgeIfNeeded(bridge) {
@@ -10037,6 +10042,12 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     private func performInternalAction(_ action: ButtonAction, source: String = "host_action") -> Bool {
         if action == .startCompanionRemote || action == .stopCompanionRemote {
             guard let onCompanionPower else { return false }
+            // A quick Xiaomi voice tap leaves the Mac microphone latched even
+            // after the key is up. Finish its normal drain and shortcut once
+            // before handing the virtual input to the companion.
+            if action == .startCompanionRemote, voiceLatchActive, !voiceLatchKeyHeld {
+                endVoiceLatch(reason: "companion_power")
+            }
             onCompanionPower(action == .startCompanionRemote)
             return true
         }
@@ -10060,6 +10071,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             return true
         }
         guard isConnected,
+              !companionDictationActive,
               !bluetoothVoiceActive,
               activeMobileVoiceSource == nil
         else {
@@ -10161,6 +10173,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private func startPhoneVoice(source: MobileVoiceSource) -> RemoteVoiceStartResult {
+        guard !companionDictationActive else { return .busy }
         mobileVoiceOperationCounter &+= 1
         let operationID = "mobile_voice_\(mobileVoiceOperationCounter)"
         guard activeMobileVoiceSource == nil else {
@@ -10482,6 +10495,15 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     var onCompanionPower: ((Bool) -> Void)?
     private var companionInput = CompanionInputRoute()
     private var companionDictationActive = false
+
+    var canStartCompanionDictation: Bool {
+        !hasActiveVirtualAudioSource && !macMicrophoneState.isActive &&
+            !voiceLatchActive && !voiceLatchMacCaptureActive && !voiceFnTapSession.requiresCleanupBeforeMapping &&
+            pendingBluetoothVoiceStartIdentifier == nil && pendingBluetoothVoiceStopReason == nil &&
+            bluetoothVoiceStartupQueueOwner == nil && !longRecordingRequested &&
+            stoppingMobileVoiceSource == nil && pendingMobileVoiceStartSource == nil &&
+            pendingAppleRemoteVoiceStarts.isEmpty && !chromecastVoiceActive && !chromecastVoiceStopping
+    }
 
     func setCompanionPowerInput(_ enabled: Bool) -> Bool {
         let result = companionInput.setEnabled(enabled, lastInput: settings.lastUserSelectedInputDeviceUID)
@@ -11692,6 +11714,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     }
 
     private func beginChromecastVoice() {
+        guard !companionDictationActive else { return }
         guard !macMicrophoneState.isActive else {
             AppLogger.shared.write("CHROMECAST VOICE phase=rejected reason=mac_microphone_busy")
             return

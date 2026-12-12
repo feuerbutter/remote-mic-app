@@ -281,6 +281,9 @@ private final class RemoteMicAppDelegate: NSObject, NSApplicationDelegate, NSMen
         setPowerInput: { [weak self] enabled in
             self?.model.setCompanionPowerInput(enabled) ?? false
         },
+        canStartDictation: { [weak self] in
+            self?.model.canStartCompanionDictation ?? false
+        },
         onDictationActivityChanged: { [weak self] active in
             self?.model.setCompanionDictationActive(active)
         }

@@ -72,11 +72,13 @@ final class ControlHost: ObservableObject {
         store: MacPairingStore = MacPairingStore(),
         defaults: UserDefaults = .standard,
         setPowerInput: @escaping (Bool) -> Bool = { _ in true },
+        canStartDictation: @escaping () -> Bool = { true },
         onDictationActivityChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.store = store
         self.defaults = defaults
         self.setPowerInput = setPowerInput
+        self.canStartDictation = canStartDictation
         actions = MacActions(
             syntheticEventMarker: syntheticEventMarker,
             onDictationActivityChanged: onDictationActivityChanged
@@ -89,6 +91,7 @@ final class ControlHost: ObservableObject {
     private let store: MacPairingStore
     private let defaults: UserDefaults
     private let setPowerInput: (Bool) -> Bool
+    private let canStartDictation: () -> Bool
     private var powerRequested = false
     private var operation = 0
     private let pairedKey = "companionReceivedAuthenticatedRequest"
@@ -272,9 +275,15 @@ final class ControlHost: ObservableObject {
                     self.voiceStreams[id] = session
                     self.log.notice("watch transport resumed")
                 }
-                var reply = await self.actions.run(
-                    request.command, source: request.voiceSource, mode: self.dictationMode, bufferedWatch: buffered
-                )
+                var reply: ControlReply
+                if request.command == .startMacVoice && !self.canStartDictation() {
+                    self.log.notice("mac voice rejected reason=existing_audio_session")
+                    reply = .failure(.macVoiceBusy)
+                } else {
+                    reply = await self.actions.run(
+                        request.command, source: request.voiceSource, mode: self.dictationMode, bufferedWatch: buffered
+                    )
+                }
                 guard self.connections[id] != nil else {
                     if case .macVoiceStarted(let session) = reply {
                         self.actions.cancelVoice(session, reason: "disconnected_during_start")

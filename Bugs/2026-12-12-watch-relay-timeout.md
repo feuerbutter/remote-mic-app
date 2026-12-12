@@ -23,3 +23,9 @@ A physical build 12 test resumed twice and delivered about 44 seconds of audio. 
 With build 13 on both mobile devices and the matching host, all three peers negotiate numbered delivery through to the Mac. The phone forwards a complete Watch batch in one authenticated request. The Mac splits it only after checking the session and sequence number, and remembers the most recent result through Stop. An ambiguous transport failure can now be retried without duplicate playback. The Watch shows captured seconds and has a confirmed cancel action while finishing. A cancelled session can be released by ID over a fresh connection. A missing or expired session returns a terminal error. Old builds use the prior protocol.
 
 The tests intentionally lose the Mac reply to each batch and Stop, and compare every delivered byte and the number of submissions. Run the physical test separately to check the actual phone wakeup, elapsed capture time, complete text and immediate reuse.
+
+## Overlapping microphone sessions
+
+In a wrist-down test, the Mac resumed after a 36-second gap. It accepted and played all 816,000 frames captured at 16 kHz, then acknowledged Stop. The draft contained a repeated passage and another recording started. A prior Xiaomi tap had left hands-free Mac capture active. Both inputs could feed the same virtual microphone and both issued the same toggle shortcut. Matching frame counts establish audio delivery. They cannot establish a correct draft.
+
+The combined Mac host now checks for an existing recording or unfinished stop before sending a companion shortcut. While a companion session is active, a competing remote start is blocked. Switching with Power finishes an existing released-key Xiaomi latch through its usual stop path. Holding the voice key retains its original behavior. A TLS test checks that both companion clients receive a busy result with no activity change when another input owns recording.
