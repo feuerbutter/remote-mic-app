@@ -57,6 +57,10 @@ The physical remote starts Codex dictation with ⌘⇧D. On release or a recover
 
 SayAll checks once more after 550 ms and retries only if the same control still shows recording. If you change windows, SayAll can request a stop through the original button without sending a shortcut to your new window. Wait for the editable draft while Codex finishes. An integrated iPhone or Watch dictation session keeps the virtual microphone active until playback completes or the session ends.
 
+Each hold uses the app selected when its dictation starts. With Gemini Speak to Window in WeChat, release Voice and let Gemini paste the text. SayAll then closes the floating result card. After switching to Codex, the next hold uses Codex dictation. If another app loses its dictation control, SayAll keeps app routing enabled and preserves the beginning of a hold already waiting for playback.
+
+If an older build switched the remote to plain Fn after an app error, select **Fn** and re-enable **Use Fn Taps for Voice Typing** in the voice button settings. Updating preserves an intentionally disabled setting. The iPhone and Watch use the separate **Dictation** picker.
+
 ## Mac signing for local updates
 
 Use the same certificate-backed signing identity and bundle identifier for successive local Mac builds. An ad-hoc Xcode build uses a code requirement tied to a specific binary, which can invalidate a previously granted Accessibility permission after an update. The menu shows whether the running host actually has permission.

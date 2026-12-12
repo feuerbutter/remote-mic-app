@@ -1116,9 +1116,8 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
         destinationReadiness: { [weak self] completion in
             self?.voiceInputDestinationCoordinator.waitUntilReady(completion: completion) ?? .immediate
         },
-        setFunctionKeyPressed: { [weak self] isPressed in
-            self?.postVoiceTapTrigger(isPressed: isPressed) ?? KeyboardInjector.setFunctionKeyPressed(isPressed)
-        },
+        setFunctionKeyPressed: { KeyboardInjector.setFunctionKeyPressed($0) },
+        resolveApplicationTrigger: { [weak self] in self?.resolveVoiceTapTrigger() },
         enqueueAudio: { [weak self] samples in
             self?.enqueueVoiceFnTapAudio(samples)
         },
@@ -1227,15 +1226,11 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
     private var voiceHoldTask: DispatchWorkItem?
     private var voiceReleaseUptime: TimeInterval?
     private var voiceLatchMaxTimer: DispatchSourceTimer?
-    private var voiceTapActiveRoute: String?
-    private var voiceTapBuiltInDictation: ForegroundAppDictation?
-    private var codexVoiceControl: CodexDictationControl?
     private var codexStopCheck: DispatchWorkItem?
     private let voiceLatchMacCapture = MacMicrophoneCapture()
     private var voiceLatchMacCaptureOperationID: UInt64 = 0
     private var voiceLatchMacCaptureActive = false
     private var voiceLatchMacStarted = false
-    private var voiceTapOriginBundleID: String?
     private var phoneApprovalAlert: NSAlert?
     private var webApprovalAlert: NSAlert?
     private var webRemoteSessionGeneration: UInt64 = 0
@@ -12439,27 +12434,62 @@ extension BridgeAppModel {
         UserDefaults.standard.bool(forKey: Self.voiceToggleLatchDefaultsKey)
     }
 
-    private func resolveVoiceTapRoute(frontmost app: NSRunningApplication?) -> String {
-        let frontmostBundle = app?.bundleIdentifier ?? ""
-        if let dict = UserDefaults.standard.dictionary(forKey: "voicePerAppShortcuts"),
-           dict[frontmostBundle] != nil {
-            return "custom:\(frontmostBundle)"
+    /// Return nil only for literal Fn taps. A failed app action must never
+    /// remap the physical key or reuse the previous app for the next hold.
+    private func resolveVoiceTapTrigger() -> VoiceFnTapSessionController.ApplicationTrigger? {
+        codexStopCheck?.cancel()
+        let app = NSWorkspace.shared.frontmostApplication
+        let bundle = app?.bundleIdentifier ?? ""
+        if let shortcuts = UserDefaults.standard.dictionary(forKey: "voicePerAppShortcuts"),
+           let entry = shortcuts[bundle] {
+            guard let dict = entry as? [String: Any], let keyCode = dict["keyCode"] as? Int,
+                  let mods = dict["modifiers"] as? UInt else { return { _ in false } }
+            let shortcut = CustomKeyboardShortcut(
+                keyCode: UInt16(keyCode),
+                modifierFlags: NSEvent.ModifierFlags(rawValue: mods),
+                keyLabel: ""
+            )
+            return { action in
+                let sent = KeyboardInjector.send(.customShortcut, shortcut: shortcut)
+                AppLogger.shared.write("VOICE LATCH trigger route=custom action=\(action) sent=\(sent)")
+                return sent
+            }
         }
-        if frontmostBundle == PresetApplication.codex.bundleIdentifier {
-            return "codex_in_app"
+        if let app, bundle == PresetApplication.codex.bundleIdentifier {
+            let control = CodexDictationControl(app: app)
+            return { [weak self] action in
+                let sent: Bool
+                switch action {
+                case .start:
+                    sent = control.start(shortcut: Self.sendCodexDictationShortcut)
+                case .stop:
+                    sent = control.stop(shortcut: Self.sendCodexDictationShortcut)
+                    self?.scheduleCodexStopCheck(control)
+                }
+                AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=\(action) sent=\(sent)")
+                // A finishing or idle editor may already have stopped itself.
+                return action == .stop || sent
+            }
         }
         if let app, let dictation = ForegroundAppDictation.available(
             in: app, syntheticEventMarker: KeyboardInjector.syntheticEventMarker
         ) {
-            voiceTapBuiltInDictation = dictation
-            return dictation.logName
+            return { action in
+                let sent = action == .start ? dictation.start() : dictation.stop()
+                AppLogger.shared.write("VOICE LATCH trigger route=\(dictation.logName) action=\(action) sent=\(sent)")
+                return sent
+            }
         }
         let enginePref = UserDefaults.standard.string(forKey: "voiceGlobalEngine") ?? "auto"
         if enginePref == "codex" || (
             enginePref == "auto" &&
             FileManager.default.fileExists(atPath: "/tmp/codex-global-dictation-window.lock")
         ) {
-            return "codex_global"
+            return { action in
+                let sent = KeyboardInjector.send(.customShortcut, shortcut: Self.codexGlobalDictationShortcut)
+                AppLogger.shared.write("VOICE LATCH trigger route=codex_global action=\(action) sent=\(sent)")
+                return sent
+            }
         }
         let geminiLauncherRunning = !NSRunningApplication.runningApplications(
             withBundleIdentifier: "com.google.GeminiMacOS.launcher"
@@ -12467,9 +12497,9 @@ extension BridgeAppModel {
             withBundleIdentifier: "com.google.GeminiMacOS"
         ).isEmpty
         if enginePref == "gemini" || (enginePref == "auto" && geminiLauncherRunning) {
-            return "gemini_stc"
+            return { [weak self] action in self?.postGeminiTap(action) ?? false }
         }
-        return "fn"
+        return nil
     }
 
     private static let voiceTriggerQueue = DispatchQueue(
@@ -12499,133 +12529,23 @@ extension BridgeAppModel {
         return true
     }
 
-    fileprivate func postVoiceTapTrigger(isPressed: Bool) -> Bool {
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        let frontmostBundle = frontmost?.bundleIdentifier ?? ""
-        let route: String
-        if let active = voiceTapActiveRoute {
-            route = active
-        } else {
-            codexStopCheck?.cancel()
-            codexVoiceControl = nil
-            voiceTapBuiltInDictation = nil
-            let resolved = resolveVoiceTapRoute(frontmost: frontmost)
-            voiceTapActiveRoute = resolved
-            route = resolved
-        }
-
-        let clearRouteIfStopping = { [weak self] in
-            guard let self else { return }
-            switch self.voiceFnTapSession.phase {
-            case .stopping, .idle:
-                self.voiceTapActiveRoute = nil
-                self.voiceTapBuiltInDictation = nil
-                self.codexVoiceControl = nil
-            default:
-                break
-            }
-        }
-
-        if let dictation = voiceTapBuiltInDictation {
-            guard isPressed else {
-                clearRouteIfStopping()
-                return true
-            }
-            let sent = dictation.toggle()
-            AppLogger.shared.write("VOICE LATCH trigger route=\(route) sent=\(sent) phase=\(voiceFnTapSession.phase)")
-            return sent
-        }
-
-        if route.hasPrefix("custom:") {
-            let bundle = String(route.dropFirst("custom:".count))
-            if isPressed,
-               let dict = UserDefaults.standard.dictionary(forKey: "voicePerAppShortcuts")?[bundle] as? [String: Any],
-               let keyCode = dict["keyCode"] as? Int,
-               let mods = dict["modifiers"] as? UInt {
-                let sc = CustomKeyboardShortcut(
-                    keyCode: UInt16(keyCode),
-                    modifierFlags: NSEvent.ModifierFlags(rawValue: mods),
-                    keyLabel: ""
+    private func postGeminiTap(_ action: VoiceFnTapSessionController.Action) -> Bool {
+        if action == .start, Self.floatingGeminiOverlayBounds() != nil {
+            dismissGeminiOverlayWindow(reason: "pre_start")
+            Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.19) { [weak self] in
+                let delayedSent = self?.postDoubleTapFn() ?? false
+                AppLogger.shared.write(
+                    "VOICE LATCH trigger route=gemini_stc gesture=fn_double_tap_after_dismiss sent=\(delayedSent)"
                 )
-                let sent = KeyboardInjector.send(.customShortcut, shortcut: sc)
-                AppLogger.shared.write("VOICE LATCH trigger route=custom sent=\(sent)")
-                return sent
             }
-            if !isPressed { clearRouteIfStopping() }
             return true
         }
-
-        switch route {
-        case "codex_in_app":
-            if isPressed {
-                if let control = codexVoiceControl {
-                    let sent = control.stop(shortcut: Self.sendCodexDictationShortcut)
-                    AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=stop sent=\(sent)")
-                    scheduleCodexStopCheck(control)
-                } else if let frontmost, frontmost.bundleIdentifier == PresetApplication.codex.bundleIdentifier {
-                    let control = CodexDictationControl(app: frontmost)
-                    codexVoiceControl = control
-                    let sent = control.start(shortcut: Self.sendCodexDictationShortcut)
-                    AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=start sent=\(sent)")
-                }
-                // An idle/finishing target is not a broken Fn mapping.
-                return true
-            } else {
-                clearRouteIfStopping()
-                return true
-            }
-
-        case "codex_global":
-            if isPressed {
-                let sent = KeyboardInjector.send(.customShortcut, shortcut: Self.codexGlobalDictationShortcut)
-                AppLogger.shared.write(
-                    "VOICE LATCH trigger route=codex_global key=Ctrl+Shift+D sent=\(sent) phase=\(voiceFnTapSession.phase)"
-                )
-                return sent
-            } else {
-                clearRouteIfStopping()
-                return true
-            }
-
-        case "gemini_stc":
-            if isPressed {
-                let isStarting: Bool
-                if case .starting = voiceFnTapSession.phase {
-                    isStarting = true
-                } else {
-                    isStarting = false
-                }
-                if isStarting {
-                    voiceTapOriginBundleID = frontmostBundle
-                    if Self.floatingGeminiOverlayBounds() != nil {
-                        dismissGeminiOverlayWindow(reason: "pre_start")
-                        Self.voiceTriggerQueue.asyncAfter(deadline: .now() + 0.19) { [weak self] in
-                            let delayedSent = self?.postDoubleTapFn() ?? false
-                            AppLogger.shared.write(
-                                "VOICE LATCH trigger route=gemini_stc gesture=fn_double_tap_after_dismiss sent=\(delayedSent)"
-                            )
-                        }
-                        return true
-                    }
-                }
-                let sent = isStarting ? postDoubleTapFn() : postSingleQuickTapFn()
-                AppLogger.shared.write(
-                    "VOICE LATCH trigger route=gemini_stc gesture=\(isStarting ? "fn_double_tap" : "fn_single_tap") sent=\(sent)"
-                )
-                if !isStarting {
-                    let targetBundle = voiceTapOriginBundleID ?? frontmostBundle
-                    scheduleGeminiHeldResultAutoDismiss(targetBundleID: targetBundle)
-                }
-                return sent
-            } else {
-                clearRouteIfStopping()
-                return true
-            }
-
-        default:
-            if !isPressed { clearRouteIfStopping() }
-            return KeyboardInjector.setFunctionKeyPressed(isPressed)
-        }
+        let sent = action == .start ? postDoubleTapFn() : postSingleQuickTapFn()
+        AppLogger.shared.write(
+            "VOICE LATCH trigger route=gemini_stc gesture=\(action == .start ? "fn_double_tap" : "fn_single_tap") sent=\(sent)"
+        )
+        if action == .stop, sent { scheduleGeminiHeldResultAutoDismiss() }
+        return sent
     }
 
     private static func sendCodexDictationShortcut() -> Bool {
@@ -13035,7 +12955,7 @@ extension BridgeAppModel {
         }
     }
 
-    private func scheduleGeminiHeldResultAutoDismiss(targetBundleID: String) {
+    private func scheduleGeminiHeldResultAutoDismiss() {
         let startedPollingAt = Date()
 
         func poll(attempt: Int) {
@@ -13060,7 +12980,7 @@ extension BridgeAppModel {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
                         guard let self, !self.voiceLatchActive else { return }
                         guard Self.floatingGeminiOverlayBounds() != nil else { return }
-                        self.dismissGeminiOverlayWindow(reason: "auto_after_paste:\(targetBundleID)")
+                        self.dismissGeminiOverlayWindow(reason: "auto_after_paste")
                     }
                     return
                 }

@@ -191,6 +191,108 @@ struct VoiceFnTapSessionControllerTests {
         #expect(harness.logs.contains { $0.contains("shutdown") && $0.contains("reason=stop_tap_failed") })
     }
 
+    @Test func unavailableAppStopKeepsTheNextHoldAndItsFirstSamples() throws {
+        let harness = Harness()
+        harness.target = "claude"
+        harness.appResults = [true, false]
+        harness.controller.setEnabled(true)
+        harness.startActiveSession()
+        #expect(harness.controller.receive([1]))
+        #expect(harness.controller.stopVoice())
+
+        // The next hold was confirmed before the original app's stop failed.
+        harness.target = "gemini"
+        #expect(harness.controller.startVoice())
+        #expect(harness.controller.receive([2, 3]))
+        harness.completeNextDrain()
+        harness.scheduler.advance(by: 0.3)
+        #expect(harness.controller.isEnabled)
+        #expect(harness.appEvents == ["claude.start", "claude.stop", "gemini.start"])
+        #expect(harness.logs.contains { $0.contains("reason=stop_tap_failed") && $0.contains("preference=preserved") })
+        #expect(harness.enqueuedAudio == [[1], [2, 3]])
+        #expect(harness.controller.receive([4]))
+        #expect(harness.controller.stopVoice())
+        try #require(!harness.drainCompletions.isEmpty)
+        harness.target = "codex"
+        harness.completeNextDrain()
+        harness.scheduler.runAll()
+        #expect(harness.controller.phase == .idle)
+        #expect(harness.appEvents.last == "gemini.stop")
+
+        harness.startActiveSession()
+        #expect(harness.controller.stopVoice())
+        harness.completeNextDrain()
+        harness.scheduler.runAll()
+        #expect(harness.appEvents.suffix(2) == ["codex.start", "codex.stop"])
+        #expect(harness.functionKeyEvents.isEmpty)
+        #expect(harness.failures.isEmpty)
+    }
+
+    @Test func failedAppStartSuppressesAudioUntilReleaseWithoutAStopOrHardwareFallback() {
+        let harness = Harness()
+        harness.target = "claude"
+        harness.appResults = [false]
+        harness.controller.setEnabled(true)
+        #expect(harness.controller.startVoice())
+        #expect(harness.controller.receive([1]))
+        harness.scheduler.runAll()
+        #expect(harness.controller.receive([2]))
+        #expect(harness.enqueuedAudio.isEmpty)
+        #expect(harness.controller.requiresCleanupBeforeMapping)
+        #expect(!harness.controller.stopVoice())
+        #expect(!harness.controller.requiresCleanupBeforeMapping)
+
+        harness.target = "codex"
+        harness.startActiveSession()
+        #expect(harness.controller.receive([3]))
+        #expect(harness.enqueuedAudio == [[3]])
+        #expect(harness.appEvents == ["claude.start", "codex.start"])
+        #expect(harness.failures.isEmpty)
+        #expect(harness.functionKeyEvents.isEmpty)
+    }
+
+    @Test func interruptingTheOpeningTapStopsTheOriginalAppWithoutAnExtraStart() {
+        let harness = Harness()
+        harness.target = "gemini"
+        harness.appResults = [true, false]
+        harness.controller.setEnabled(true)
+        #expect(harness.controller.startVoice())
+        harness.scheduler.advance(by: 0.15)
+        harness.target = "codex"
+        harness.controller.suspend()
+        harness.scheduler.runAll()
+        #expect(harness.appEvents == ["gemini.start", "gemini.stop"])
+        #expect(harness.failures.isEmpty)
+        #expect(harness.functionKeyEvents.isEmpty)
+        harness.controller.resume()
+        harness.startActiveSession()
+        #expect(harness.appEvents.last == "codex.start")
+    }
+
+    @Test func alreadyReleasedNextHoldStillPlaysAndClosesAfterAnAppStopFailure() {
+        let harness = Harness()
+        harness.target = "claude"
+        harness.appResults = [true, false]
+        harness.controller.setEnabled(true)
+        harness.startActiveSession()
+        #expect(harness.controller.stopVoice())
+        harness.target = nil  // The next destination uses literal Fn taps.
+        #expect(harness.controller.startVoice())
+        #expect(harness.controller.receive([7, 8]))
+        #expect(harness.controller.stopVoice())
+        harness.completeNextDrain()
+        harness.scheduler.advance(by: 0.3)
+        #expect(harness.appEvents == ["claude.start", "claude.stop"])
+        #expect(harness.enqueuedAudio == [[7, 8]])
+        #expect(harness.functionKeyEvents == [true, false])
+        #expect(harness.controller.phase == .draining(2))
+        harness.completeNextDrain()
+        harness.scheduler.runAll()
+        #expect(harness.functionKeyEvents == [true, false, true, false])
+        #expect(harness.controller.phase == .idle)
+        #expect(harness.failures.isEmpty)
+    }
+
     @Test func failedStopOnReleaseStillRequestsHardwareFallback() {
         let harness = Harness(functionKeyResults: [true, true, false])
         harness.controller.setEnabled(true)
@@ -260,12 +362,22 @@ private final class Harness {
     var enqueuedAudio: [[Int16]] = []
     var drainCompletions: [() -> Void] = []
     var failures: [VoiceFnTapFailure] = []
+    var target: String?
+    var appResults: [Bool] = []
+    var appEvents: [String] = []
     var logs: [String] = []
     lazy var controller = VoiceFnTapSessionController(
         schedule: scheduler.schedule,
         setFunctionKeyPressed: { [unowned self] pressed in
             functionKeyEvents.append(pressed)
             return functionKeyResults.isEmpty ? true : functionKeyResults.removeFirst()
+        },
+        resolveApplicationTrigger: { [unowned self] in
+            guard let target else { return nil }
+            return { [unowned self] action in
+                appEvents.append("\(target).\(action)")
+                return appResults.isEmpty ? true : appResults.removeFirst()
+            }
         },
         enqueueAudio: { [unowned self] samples in
             enqueuedAudio.append(samples)

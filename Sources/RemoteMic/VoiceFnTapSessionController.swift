@@ -42,6 +42,8 @@ final class VoiceFnTapSessionController {
 
     typealias Scheduler = (TimeInterval, @escaping () -> Void) -> VoiceFnTapScheduledTask
     typealias FunctionKeySetter = (Bool) -> Bool
+    enum Action { case start, stop }
+    typealias ApplicationTrigger = (Action) -> Bool
     typealias AudioEnqueuer = ([Int16]) -> Void
     typealias AudioDrainer = (UInt64, @escaping () -> Void) -> Void
     typealias DestinationReadiness = (
@@ -64,6 +66,7 @@ final class VoiceFnTapSessionController {
     private let schedule: Scheduler
     private let destinationReadiness: DestinationReadiness
     private let setFunctionKeyPressed: FunctionKeySetter
+    private let resolveApplicationTrigger: () -> ApplicationTrigger?
     private let enqueueAudio: AudioEnqueuer
     private let drainAudio: AudioDrainer
     private let onFailure: (VoiceFnTapFailure) -> Void
@@ -78,14 +81,15 @@ final class VoiceFnTapSessionController {
     private var remoteEnded = false
     private var pendingVoice: PendingVoice?
     private var scheduledTasks: [VoiceFnTapScheduledTask] = []
-    private var functionKeyIsPressed = false
+    private var applicationTrigger: ApplicationTrigger?
+    private var tapInFlight = false
     private var idleCompletions: [() -> Void] = []
     private var suppressAudioUntilRemoteStop = false
     private var drainOperationID: UInt64?
     private var drainStartedAtUptime: TimeInterval?
 
     var requiresCleanupBeforeMapping: Bool {
-        phase != .idle || functionKeyIsPressed || suppressAudioUntilRemoteStop
+        phase != .idle || tapInFlight || suppressAudioUntilRemoteStop
     }
 
     init(
@@ -95,6 +99,7 @@ final class VoiceFnTapSessionController {
         schedule: @escaping Scheduler = VoiceFnTapScheduledTask.mainQueue,
         destinationReadiness: @escaping DestinationReadiness = { _ in .immediate },
         setFunctionKeyPressed: @escaping FunctionKeySetter,
+        resolveApplicationTrigger: @escaping () -> ApplicationTrigger? = { nil },
         enqueueAudio: @escaping AudioEnqueuer,
         drainAudio: @escaping AudioDrainer,
         onFailure: @escaping (VoiceFnTapFailure) -> Void,
@@ -107,6 +112,7 @@ final class VoiceFnTapSessionController {
         self.schedule = schedule
         self.destinationReadiness = destinationReadiness
         self.setFunctionKeyPressed = setFunctionKeyPressed
+        self.resolveApplicationTrigger = resolveApplicationTrigger
         self.enqueueAudio = enqueueAudio
         self.drainAudio = drainAudio
         self.onFailure = onFailure
@@ -211,7 +217,7 @@ final class VoiceFnTapSessionController {
         pendingVoice = nil
         generation &+= 1
         cancelScheduledTasks()
-        let completedInFlightTap = releaseFunctionKeyIfNeeded()
+        let completedInFlightTap = completeTapIfNeeded()
         let needsStopTap: Bool
         switch phase {
         case .active, .draining:
@@ -225,7 +231,7 @@ final class VoiceFnTapSessionController {
         case .idle:
             needsStopTap = false
         }
-        if needsStopTap, !postImmediateFunctionKeyTap() {
+        if needsStopTap, !postImmediateStop() {
             // A target can disappear while quitting. The live failure handler
             // rewrites the user's trigger preference and restarts HID monitors.
             logger("VOICE FN TAP shutdown phase=completed result=failed reason=stop_tap_failed preference=preserved")
@@ -284,7 +290,10 @@ final class VoiceFnTapSessionController {
 
     private func beginStartTap(generation sessionGeneration: UInt64) {
         guard phase == .starting(sessionGeneration), generation == sessionGeneration else { return }
-        performFunctionKeyTap(generation: sessionGeneration) { [weak self] success in
+        // Resolve after destination readiness, once per session. The same
+        // control owns Stop even if the user switches apps during playback.
+        applicationTrigger = resolveApplicationTrigger()
+        performTap(.start, generation: sessionGeneration) { [weak self] success in
             guard let self,
                   self.phase == .starting(sessionGeneration),
                   self.generation == sessionGeneration
@@ -352,7 +361,7 @@ final class VoiceFnTapSessionController {
     private func beginStopTap(generation sessionGeneration: UInt64) {
         guard phase == .draining(sessionGeneration), generation == sessionGeneration else { return }
         phase = .stopping(sessionGeneration)
-        performFunctionKeyTap(generation: sessionGeneration) { [weak self] success in
+        performTap(.stop, generation: sessionGeneration) { [weak self] success in
             guard let self,
                   self.phase == .stopping(sessionGeneration),
                   self.generation == sessionGeneration
@@ -366,21 +375,20 @@ final class VoiceFnTapSessionController {
         }
     }
 
-    private func performFunctionKeyTap(
+    private func performTap(
+        _ action: Action,
         generation sessionGeneration: UInt64,
         completion: @escaping (Bool) -> Void
     ) {
         guard generation == sessionGeneration else { return }
-        guard setFunctionKeyPressed(true) else {
+        guard applicationTrigger?(action) ?? setFunctionKeyPressed(true) else {
             completion(false)
             return
         }
-        functionKeyIsPressed = true
+        tapInFlight = true
         let task = schedule(tapDuration) { [weak self] in
             guard let self, self.generation == sessionGeneration else { return }
-            let success = self.setFunctionKeyPressed(false)
-            self.functionKeyIsPressed = !success
-            completion(success)
+            completion(self.completeTapIfNeeded())
         }
         scheduledTasks.append(task)
     }
@@ -401,9 +409,12 @@ final class VoiceFnTapSessionController {
         case .starting:
             generation &+= 1
             cancelScheduledTasks()
-            let completedStartTap = releaseFunctionKeyIfNeeded()
-            if completedStartTap, !postImmediateFunctionKeyTap() {
-                onFailure(.stopTapFailed)
+            if completeTapIfNeeded(), !postImmediateStop() {
+                if applicationTrigger == nil {
+                    onFailure(.stopTapFailed)
+                } else {
+                    logger("VOICE FN TAP interrupted reason=stop_tap_failed scope=application preference=preserved")
+                }
             }
             resetSessionState()
             runIdleCompletions()
@@ -427,12 +438,26 @@ final class VoiceFnTapSessionController {
     }
 
     private func fail(_ failure: VoiceFnTapFailure) {
+        logDrainTerminalIfNeeded(result: "failed", reason: failure.rawValue)
+        // A missing app control says nothing about the remote's Fn mapping.
+        // Close just this target so an overlapping hold keeps its own pre-roll.
+        if applicationTrigger != nil {
+            logger(
+                "VOICE FN TAP trigger operation_id=\(generation) phase=failed reason=\(failure.rawValue) " +
+                    "scope=application preference=preserved queued=\(pendingVoice != nil) external_result=unknown"
+            )
+            if failure == .startTapFailed, !remoteEnded {
+                // Consume the rest of this hold instead of passing it to direct playback.
+                suppressAudioUntilRemoteStop = true
+            }
+            finishSession()
+            return
+        }
         isEnabled = false
         pendingVoice = nil
         generation &+= 1
         cancelScheduledTasks()
-        releaseFunctionKeyIfNeeded()
-        logDrainTerminalIfNeeded(result: "failed", reason: failure.rawValue)
+        completeTapIfNeeded()
         resetSessionState()
         onFailure(failure)
         runIdleCompletions()
@@ -445,7 +470,8 @@ final class VoiceFnTapSessionController {
         drainOperationID = nil
         drainStartedAtUptime = nil
         cancelScheduledTasks()
-        releaseFunctionKeyIfNeeded()
+        completeTapIfNeeded()
+        applicationTrigger = nil
     }
 
     private func cancelScheduledTasks() {
@@ -454,14 +480,17 @@ final class VoiceFnTapSessionController {
     }
 
     @discardableResult
-    private func releaseFunctionKeyIfNeeded() -> Bool {
-        guard functionKeyIsPressed else { return false }
-        let success = setFunctionKeyPressed(false)
-        functionKeyIsPressed = !success
+    private func completeTapIfNeeded() -> Bool {
+        guard tapInFlight else { return false }
+        // App triggers submit a complete shortcut or accessibility action.
+        // Only a literal Fn down needs a matching synthetic key-up.
+        let success = applicationTrigger != nil || setFunctionKeyPressed(false)
+        tapInFlight = !success
         return success
     }
 
-    private func postImmediateFunctionKeyTap() -> Bool {
+    private func postImmediateStop() -> Bool {
+        if let applicationTrigger { return applicationTrigger(.stop) }
         let down = setFunctionKeyPressed(true)
         let up = setFunctionKeyPressed(false)
         return down && up
