@@ -15,3 +15,9 @@ The controller now resolves an app action after destination readiness and retain
 ## Verification
 
 Run `swift test --disable-keychain --filter 'VoiceFnTapSessionControllerTests|XiaomiVoiceGestureTests|CoreVoiceInputJourneyTests|VoiceKeyModeTests|MacMicrophoneInputTests'`. The regression covers an unavailable stop with a queued hold, a failed start, an interruption during the opening tap and a return to literal Fn. Follow the [physical remote checks](../Testing/CompanionControl.md) for WeChat insertion, card disappearance and the first native Codex draft after switching apps.
+
+### Local build 505
+
+The public Mac suite (`swift test --disable-keychain`) and companion suite (`swift test --disable-keychain --package-path CompanionControl`) passed. The installed build came from clean commit `48f7c9a6`. On the affected Mac, **Use Fn Taps for Voice Typing** was restored explicitly. The RC003 reconnected with the intended mapping, the paired phone authenticated and Power selected the virtual input.
+
+The user confirmed both reported behaviors during a physical RC003 check. The Gemini card disappeared 1.00 s after submission in WeChat. The first two holds after returning to Codex used native dictation. The three holds played all 56,880, 60,720 and 39,600 decoded samples respectively. Both Codex stops used the existing retry after the first click failed. Neither caused a hardware fallback. The unavailable app stop was reproduced in automation. The live check covered normal switching and visible results.
