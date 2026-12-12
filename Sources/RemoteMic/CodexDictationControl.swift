@@ -4,6 +4,8 @@ import ApplicationServices
 /// Pin the original window. The generic Stop button belongs to the task,
 /// and Cancel dictation would discard the user's draft.
 final class CodexDictationControl {
+    enum StopAction { case skip, shortcut, press }
+
     enum State: Equatable {
         case idle, recording, finishing, unknown
 
@@ -15,12 +17,17 @@ final class CodexDictationControl {
             default: self = .unknown
             }
         }
+
+        func stopAction(enabled: Bool, sameForegroundWindow: Bool) -> StopAction {
+            guard self == .recording, enabled else { return .skip }
+            // Never send a keystroke to the app or window the user switched to.
+            return sameForegroundWindow ? .shortcut : .press
+        }
     }
 
     private let app: NSRunningApplication
     private let root: AXUIElement
     private let window: AXUIElement?
-    private var usedShortcutWithoutControl = false
     private var stopButton: AXUIElement?
 
     init(app: NSRunningApplication) {
@@ -86,43 +93,41 @@ final class CodexDictationControl {
         // invert its state by issuing a new start toggle.
         if state == .recording { return true }
         guard sameForegroundWindow, state != .finishing else { return false }
-        usedShortcutWithoutControl = state == .unknown
         return shortcut()
     }
 
-    /// A tap has no shortcut fallback. Never issue a blind toggle to a
-    /// different window or to an idle or finishing composer.
+    /// AXPress can return success while the composer keeps recording. Use the
+    /// actual shortcut only with a fresh, enabled Stop in the original window.
     @discardableResult
-    func stop(shortcut: (() -> Bool)? = nil) -> Bool {
+    func stop(shortcut: () -> Bool) -> Bool {
         let (state, button) = control()
-        switch state {
-        case .recording:
-            guard let button, Self.state(button) == .recording,
-                  Self.attribute(button, kAXEnabledAttribute) as? Bool == true else { return false }
-            stopButton = button
-            let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
-            if result == .actionUnsupported, sameForegroundWindow, Self.state(button) == .recording {
-                return shortcut?() ?? false
-            }
-            AppLogger.shared.write("VOICE CODEX stop action=press result=\(result == .success ? "submitted" : "failed")")
-            return result == .success
-        case .unknown:
-            if usedShortcutWithoutControl && sameForegroundWindow { return shortcut?() ?? false }
-            return false
-        case .idle, .finishing:
-            AppLogger.shared.write("VOICE CODEX stop action=skipped reason=\(state == .idle ? "idle" : "finishing")")
+        guard state == .recording, let button else {
+            AppLogger.shared.write("VOICE CODEX stop action=skipped reason=\(state)")
             return false
         }
+        stopButton = button
+        return stop(button, shortcut: shortcut)
     }
 
-    func retryIfStillRecording() {
-        // The old element is invalidated when the composer finishes or restarts.
-        // A new recording's Stop control must never be used as the retry target.
-        guard let button = stopButton, !app.isTerminated,
-              Self.state(button) == .recording,
-              Self.attribute(button, kAXEnabledAttribute) as? Bool == true else { return }
+    private func stop(_ button: AXUIElement, shortcut: () -> Bool) -> Bool {
+        let enabled = Self.attribute(button, kAXEnabledAttribute) as? Bool == true
+        let action = Self.state(button).stopAction(enabled: enabled, sameForegroundWindow: sameForegroundWindow)
+        let sent: Bool
+        switch action {
+        case .shortcut: sent = shortcut()
+        case .press: sent = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
+        case .skip: return false
+        }
+        AppLogger.shared.write("VOICE CODEX stop action=\(action) result=\(sent ? "submitted" : "failed")")
+        return sent
+    }
+
+    func retryIfStillRecording(shortcut: () -> Bool) {
+        guard let previous = stopButton else { return }
         stopButton = nil
-        let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
-        AppLogger.shared.write("VOICE CODEX stop action=retry result=\(result == .success ? "submitted" : "failed")")
+        let (state, current) = control()
+        AppLogger.shared.write("VOICE CODEX stop check=\(state)")
+        guard state == .recording, let current, CFEqual(previous, current) else { return }
+        _ = stop(current, shortcut: shortcut)
     }
 }

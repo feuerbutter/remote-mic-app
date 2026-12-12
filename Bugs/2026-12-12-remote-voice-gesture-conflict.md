@@ -12,7 +12,9 @@ The next short release was unconditionally treated as a request for hands-free c
 
 The RC003 handler buffers the beginning of a press before starting the target. Release or remote timeout ends a hold. A single tap cannot start dictation. Two completed short presses on the same device and target can open an eligible built-in or USB mic. Unknown and Continuity transports are excluded and capture requires the selected device UID. With no eligible mic the session ends without a shortcut. A stale capture callback cannot feed a new session.
 
-The native Codex route checks only accessibility controls in the original window. It uses the named stop control and can retry the same still-active control once. Idle and finishing states are left alone. A single tap never sends a blind toggle. No editor contents are read.
+In build 502 a 54-second hold reproduced the stuck recording. Accessibility reported successful presses of **Stop dictation**, yet the same control stayed visible for about 18 seconds. Follow-up taps did leave the phone alone. There were also 15,360 samples waiting at release. The 750 ms deadline interrupted the last 3,120 samples.
+
+The native Codex route uses the enabled **Stop dictation** control to confirm recording before sending ⌘⇧D in the original foreground window. It can retry the same still-active control once. A background window can only receive a direct accessibility press. Idle, finishing and unrecognized states receive no stop shortcut. No editor contents are read. The Fn playback drain now allows up to 1.75 seconds and still completes as soon as playback ends, ahead of the independent two-second missing-callback deadline.
 
 ## Verification
 

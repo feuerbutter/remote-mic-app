@@ -1129,7 +1129,8 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
             }
             self.audioOutput.endSessionAfterDraining(
                 source: "voice_fn_tap",
-                operationID: operationID
+                operationID: operationID,
+                maximumDelay: VoiceFnTapSessionController.playbackDrainLimit
             ) { outcome in
                 AppLogger.shared.write(
                     "VOICE FN TAP playback_stop operation_id=\(operationID) " +
@@ -12557,15 +12558,14 @@ extension BridgeAppModel {
         switch route {
         case "codex_in_app":
             if isPressed {
-                let shortcut = { KeyboardInjector.send(.customShortcut, shortcut: Self.codexToggleDictationShortcut) }
                 if let control = codexVoiceControl {
-                    let sent = control.stop(shortcut: shortcut)
+                    let sent = control.stop(shortcut: Self.sendCodexDictationShortcut)
                     AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=stop sent=\(sent)")
                     scheduleCodexStopCheck(control)
                 } else if let frontmost, frontmost.bundleIdentifier == PresetApplication.codex.bundleIdentifier {
                     let control = CodexDictationControl(app: frontmost)
                     codexVoiceControl = control
-                    let sent = control.start(shortcut: shortcut)
+                    let sent = control.start(shortcut: Self.sendCodexDictationShortcut)
                     AppLogger.shared.write("VOICE LATCH trigger route=codex_in_app action=start sent=\(sent)")
                 }
                 // An idle/finishing target is not a broken Fn mapping.
@@ -12628,15 +12628,18 @@ extension BridgeAppModel {
         }
     }
 
-    /// Retry only a visible, specific Stop dictation control. A new session
-    /// cancels this check. Never replay a toggle or click the task's Stop button.
+    private static func sendCodexDictationShortcut() -> Bool {
+        KeyboardInjector.send(.customShortcut, shortcut: codexToggleDictationShortcut)
+    }
+
+    /// A new session cancels this check. Retry only for the original Stop dictation button.
     private func scheduleCodexStopCheck(_ control: CodexDictationControl) {
         codexStopCheck?.cancel()
         guard started else { return }
         let check = DispatchWorkItem { [weak self] in
             guard let self, self.started, !self.isStreaming, !self.companionDictationActive,
                   self.voiceFnTapSession.phase == .idle else { return }
-            control.retryIfStillRecording()
+            control.retryIfStillRecording(shortcut: Self.sendCodexDictationShortcut)
         }
         codexStopCheck = check
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55, execute: check)
@@ -12717,8 +12720,12 @@ extension BridgeAppModel {
                 // The previous tail owns this tap. Do not queue another session.
                 voiceGesture.forgetTap()
             } else if let app, app.bundleIdentifier == PresetApplication.codex.bundleIdentifier {
-                stopped = CodexDictationControl(app: app).stop()
-                if stopped { voiceGesture.forgetTap() }
+                let control = CodexDictationControl(app: app)
+                stopped = control.stop(shortcut: Self.sendCodexDictationShortcut)
+                if stopped {
+                    voiceGesture.forgetTap()
+                    scheduleCodexStopCheck(control)
+                }
             }
             AppLogger.shared.write("VOICE LATCH gesture=tap action=stop_only stopped=\(stopped)")
         case .handsFree:

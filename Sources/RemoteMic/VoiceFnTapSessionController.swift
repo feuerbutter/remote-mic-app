@@ -53,10 +53,11 @@ final class VoiceFnTapSessionController {
         var ended = false
     }
 
-    /// Upper bound on `.draining`. Comfortably above the audio side's own drain fallback,
-    /// so a healthy session always leaves `.draining` through `drainAudio` and this only
-    /// fires when no drain answer arrives at all.
-    private let drainTimeout: TimeInterval = 2
+    /// Buffered press recognition plus playback drift can leave over a second
+    /// queued on release. Finish immediately on playback completion, with a
+    /// separate deadline for a missing completion callback.
+    static let playbackDrainLimit: TimeInterval = 1.75
+    private let drainTimeout: TimeInterval = VoiceFnTapSessionController.playbackDrainLimit + 0.25
     private let startDelay: TimeInterval
     private let tapDuration: TimeInterval
     private let maximumPreRollSampleCount: Int

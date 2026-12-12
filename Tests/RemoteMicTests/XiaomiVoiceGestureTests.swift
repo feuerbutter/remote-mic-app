@@ -39,6 +39,11 @@ struct XiaomiVoiceGestureTests {
         #expect(gesture.release(now: 45.6, target: target, timedOut: false) == .finish)
         gesture.finish()
         #expect(session.stopVoice())
+        // The remote can still have 15,360 samples buffered after a long hold.
+        let tail = 15_360.0 / 16_000
+        #expect(VoiceFnTapSessionController.playbackDrainLimit > tail)
+        scheduler.advance(by: tail)
+        #expect(session.phase == .draining(1))
         #expect(keys == [true, false])
         drained?()
         scheduler.advance(by: 0.2)
@@ -116,6 +121,17 @@ struct XiaomiVoiceGestureTests {
         #expect(State(label: "Dictate") == .idle)
         for label in ["Stop", "Cancel dictation", "Send", "Stop running task", ""] {
             #expect(State(label: label) == .unknown)
+        }
+    }
+
+    @Test func stopShortcutRequiresAnEnabledRecordingInTheOriginalForegroundWindow() {
+        typealias State = CodexDictationControl.State
+        #expect(State.recording.stopAction(enabled: true, sameForegroundWindow: true) == .shortcut)
+        #expect(State.recording.stopAction(enabled: true, sameForegroundWindow: false) == .press)
+        #expect(State.recording.stopAction(enabled: false, sameForegroundWindow: true) == .skip)
+        for state in [State.idle, .finishing, .unknown] {
+            #expect(state.stopAction(enabled: true, sameForegroundWindow: true) == .skip)
+            #expect(state.stopAction(enabled: true, sameForegroundWindow: false) == .skip)
         }
     }
 }
