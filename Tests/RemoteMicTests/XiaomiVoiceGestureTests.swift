@@ -134,4 +134,34 @@ struct XiaomiVoiceGestureTests {
             #expect(state.stopAction(enabled: true, sameForegroundWindow: false) == .skip)
         }
     }
+
+    @Test func activeQuestionPromptWinsOverIdleMainComposerInEitherOrder() {
+        typealias State = CodexDictationControl.State
+        let buttons = ["Stop", "Dictate", "Send", "Stop dictation", "Cancel dictation"]
+        for order in [buttons, Array(buttons.reversed())] {
+            var controls = CodexDictationControl.Controls<Int>()
+            for (index, label) in order.enumerated() {
+                controls.observe(State(label: label), button: index)
+            }
+            #expect(controls.count == 2)
+            #expect(controls.button == order.firstIndex(of: "Stop dictation"))
+            #expect(controls.state.stopAction(
+                enabled: true, sameForegroundWindow: true, multipleEditors: controls.count > 1
+            ) == .click)
+            #expect(controls.state.stopAction(
+                enabled: true, sameForegroundWindow: false, multipleEditors: true
+            ) == .press)
+        }
+    }
+
+    @Test func finishingPromptDoesNotToggleTheIdleMainEditor() {
+        var controls = CodexDictationControl.Controls<Int>()
+        controls.observe(.idle, button: 1)
+        controls.observe(.finishing, button: 2)
+        controls.observe(.idle, button: 3)
+        #expect(controls.state == .finishing)
+        #expect(controls.state.stopAction(
+            enabled: true, sameForegroundWindow: true, multipleEditors: true
+        ) == .skip)
+    }
 }

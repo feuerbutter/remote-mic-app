@@ -14,7 +14,9 @@ The RC003 handler buffers the beginning of a press before starting the target. R
 
 In build 502 a 54-second hold reproduced the stuck recording. Accessibility reported successful presses of **Stop dictation**, yet the same control stayed visible for about 18 seconds. Follow-up taps did leave the phone alone. There were also 15,360 samples waiting at release. The 750 ms deadline interrupted the last 3,120 samples.
 
-The native Codex route uses the enabled **Stop dictation** control to confirm recording before sending ⌘⇧D in the original foreground window. It can retry the same still-active control once. A background window can only receive a direct accessibility press. Idle, finishing and unrecognized states receive no stop shortcut. No editor contents are read. The Fn playback drain now allows up to 1.75 seconds and still completes as soon as playback ends, ahead of the independent two-second missing-callback deadline.
+Build 503 closed a 59.9-second main-composer hold automatically and played all 957,360 decoded samples. A six-second hold in a question exposed a separate problem. The main editor’s idle **Dictate** button appeared before **Stop dictation** in the question. The first match skipped the stop, and a second hold could start a recording in the main editor.
+
+The native Codex route now ranks recording above finishing and idle in the original window. With one editor, it uses the enabled **Stop dictation** control to confirm recording before sending ⌘⇧D. With both editors present, it checks the exact button at its center point before clicking it and restoring the pointer. It can retry the same still-active control once. A background window can only receive a direct accessibility press. Idle, finishing and unrecognized states receive no stop shortcut. No editor contents are read. The Fn playback drain now allows up to 1.75 seconds and still completes as soon as playback ends, ahead of the independent two-second missing-callback deadline.
 
 ## Verification
 

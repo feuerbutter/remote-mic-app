@@ -12722,7 +12722,7 @@ extension BridgeAppModel {
             } else if let app, app.bundleIdentifier == PresetApplication.codex.bundleIdentifier {
                 let control = CodexDictationControl(app: app)
                 stopped = control.stop(shortcut: Self.sendCodexDictationShortcut)
-                if stopped {
+                if !control.canBeginDoubleTap {
                     voiceGesture.forgetTap()
                     scheduleCodexStopCheck(control)
                 }

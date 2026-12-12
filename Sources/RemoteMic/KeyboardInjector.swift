@@ -1648,8 +1648,34 @@ enum KeyboardInjector {
                 )
             }
         ),
-              let point = weChatComposerFocusPoint(windowFrame: frame),
-              let source = CGEventSource(stateID: .hidSystemState),
+              let point = weChatComposerFocusPoint(windowFrame: frame) else { return false }
+        return clickRestoringPointer(at: point)
+    }
+
+    /// Reject obscured or replaced buttons. An icon inside the exact button
+    /// may be the hit target, so allow a short walk up its parent chain.
+    static func clickVisibleButton(_ button: AXUIElement, validate: () -> Bool) -> Bool {
+        guard let frame = axFrame(button), !frame.isEmpty,
+              !CGEventSource.buttonState(.combinedSessionState, button: .left) else { return false }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
+        ) == .success else { return false }
+        for _ in 0..<4 {
+            guard let element = hit else { break }
+            if CFEqual(element, button) {
+                guard axString(button, attribute: kAXRoleAttribute) == kAXButtonRole,
+                      axBool(button, attribute: kAXEnabledAttribute) == true, validate() else { return false }
+                return clickRestoringPointer(at: point)
+            }
+            hit = axElement(element, attribute: kAXParentAttribute)
+        }
+        return false
+    }
+
+    private static func clickRestoringPointer(at point: CGPoint) -> Bool {
+        guard let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(
                   mouseEventSource: source,
                   mouseType: .leftMouseDown,

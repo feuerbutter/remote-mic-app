@@ -4,7 +4,7 @@ import ApplicationServices
 /// Pin the original window. The generic Stop button belongs to the task,
 /// and Cancel dictation would discard the user's draft.
 final class CodexDictationControl {
-    enum StopAction { case skip, shortcut, press }
+    enum StopAction { case skip, shortcut, click, press }
 
     enum State: Equatable {
         case idle, recording, finishing, unknown
@@ -18,10 +18,27 @@ final class CodexDictationControl {
             }
         }
 
-        func stopAction(enabled: Bool, sameForegroundWindow: Bool) -> StopAction {
+        func stopAction(enabled: Bool, sameForegroundWindow: Bool, multipleEditors: Bool = false) -> StopAction {
             guard self == .recording, enabled else { return .skip }
             // Never send a keystroke to the app or window the user switched to.
-            return sameForegroundWindow ? .shortcut : .press
+            guard sameForegroundWindow else { return .press }
+            return multipleEditors ? .click : .shortcut
+        }
+    }
+
+    /// The main editor's idle Dictate button can precede the recording
+    /// question prompt in the same window. A shortcut can toggle the other editor.
+    struct Controls<Button> {
+        private(set) var state: State = .unknown
+        private(set) var button: Button?
+        private(set) var count = 0
+
+        mutating func observe(_ candidate: State, button: Button) {
+            guard candidate != .unknown else { return }
+            count += 1
+            guard state != .recording, state == .unknown || candidate != .idle else { return }
+            state = candidate
+            self.button = button
         }
     }
 
@@ -29,6 +46,8 @@ final class CodexDictationControl {
     private let root: AXUIElement
     private let window: AXUIElement?
     private var stopButton: AXUIElement?
+    private var multipleEditors = false
+    private(set) var canBeginDoubleTap = false
 
     init(app: NSRunningApplication) {
         self.app = app
@@ -66,29 +85,37 @@ final class CodexDictationControl {
         return .unknown
     }
 
-    private func control() -> (State, AXUIElement?) {
-        guard !app.isTerminated, let window else { return (.unknown, nil) }
+    private func controls() -> Controls<AXUIElement> {
+        var result = Controls<AXUIElement>()
+        guard !app.isTerminated, let window else { return result }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.10
         var pending = [window]
         // Visit the composer end of the accessibility tree first. Never read
         // text values or walk the contents of the editor or conversation.
-        for _ in 0..<650 {
+        var remaining = 650
+        while remaining > 0 {
+            remaining -= 1
             guard ProcessInfo.processInfo.systemUptime < deadline, let item = pending.popLast() else { break }
             let role = Self.attribute(item, kAXRoleAttribute) as? String
             if role == kAXButtonRole {
-                let state = Self.state(item)
-                if state != .unknown { return (state, item) }
+                result.observe(Self.state(item), button: item)
+                if result.count > 1 && result.state == .recording { break }
+                // Inspect the adjacent prompt too. Bound extra work on every
+                // single-editor press independently of conversation length.
+                if result.count > 0 { remaining = min(remaining, 96) }
                 continue
             }
             if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXStaticTextRole ||
                 role == kAXImageRole || role == "AXLink" { continue }
             pending.append(contentsOf: Self.attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [])
         }
-        return (.unknown, nil)
+        return result
     }
 
     func start(shortcut: () -> Bool) -> Bool {
-        let state = control().0
+        let found = controls()
+        multipleEditors = found.count > 1
+        let state = found.state
         // A previous missed stop can leave the composer recording. Do not
         // invert its state by issuing a new start toggle.
         if state == .recording { return true }
@@ -100,9 +127,11 @@ final class CodexDictationControl {
     /// actual shortcut only with a fresh, enabled Stop in the original window.
     @discardableResult
     func stop(shortcut: () -> Bool) -> Bool {
-        let (state, button) = control()
-        guard state == .recording, let button else {
-            AppLogger.shared.write("VOICE CODEX stop action=skipped reason=\(state)")
+        let found = controls()
+        multipleEditors = multipleEditors || found.count > 1
+        canBeginDoubleTap = found.state == .idle
+        guard found.state == .recording, let button = found.button else {
+            AppLogger.shared.write("VOICE CODEX stop action=skipped reason=\(found.state)")
             return false
         }
         stopButton = button
@@ -111,10 +140,16 @@ final class CodexDictationControl {
 
     private func stop(_ button: AXUIElement, shortcut: () -> Bool) -> Bool {
         let enabled = Self.attribute(button, kAXEnabledAttribute) as? Bool == true
-        let action = Self.state(button).stopAction(enabled: enabled, sameForegroundWindow: sameForegroundWindow)
+        let action = Self.state(button).stopAction(
+            enabled: enabled, sameForegroundWindow: sameForegroundWindow, multipleEditors: multipleEditors
+        )
         let sent: Bool
         switch action {
         case .shortcut: sent = shortcut()
+        case .click:
+            sent = KeyboardInjector.clickVisibleButton(button) {
+                sameForegroundWindow && Self.state(button) == .recording
+            }
         case .press: sent = AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
         case .skip: return false
         }
@@ -125,9 +160,10 @@ final class CodexDictationControl {
     func retryIfStillRecording(shortcut: () -> Bool) {
         guard let previous = stopButton else { return }
         stopButton = nil
-        let (state, current) = control()
-        AppLogger.shared.write("VOICE CODEX stop check=\(state)")
-        guard state == .recording, let current, CFEqual(previous, current) else { return }
+        let found = controls()
+        AppLogger.shared.write("VOICE CODEX stop check=\(found.state)")
+        guard found.state == .recording, let current = found.button, CFEqual(previous, current) else { return }
+        multipleEditors = multipleEditors || found.count > 1
         _ = stop(current, shortcut: shortcut)
     }
 }

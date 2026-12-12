@@ -53,7 +53,9 @@ On a Mac with the saved hands-free setting enabled, choose **Buttons → Voice B
 
 Hands-free uses the selected eligible microphone, then the built-in mic with the lid open, then a USB mic. With the lid closed, connect a USB mic or hold Voice to use the remote. A double-tap cannot select Continuity, Bluetooth or virtual inputs. Use SayAll Control on the phone or Watch to start recording on that device.
 
-The physical remote starts Codex dictation with ⌘⇧D. On release or a recovery tap, SayAll sends that shortcut only when **Stop dictation** is enabled in the original foreground window. It checks once more after 550 ms and retries only if the same control still shows recording. If you change windows, SayAll can request a stop through the original button without sending a shortcut to your new window. Wait for the editable draft while Codex finishes. An integrated iPhone or Watch dictation session keeps the virtual microphone active until playback completes or the session ends.
+The physical remote starts Codex dictation with ⌘⇧D. On release or a recovery tap, SayAll looks for an enabled **Stop dictation** button in the original window. With one editor in front it sends ⌘⇧D. When a question and the main composer are both open, it clicks the recording editor’s verified stop button and restores the pointer. Keep that button visible. An idle **Dictate** button in the other editor cannot hide the recording.
+
+SayAll checks once more after 550 ms and retries only if the same control still shows recording. If you change windows, SayAll can request a stop through the original button without sending a shortcut to your new window. Wait for the editable draft while Codex finishes. An integrated iPhone or Watch dictation session keeps the virtual microphone active until playback completes or the session ends.
 
 ## Mac signing for local updates
 
