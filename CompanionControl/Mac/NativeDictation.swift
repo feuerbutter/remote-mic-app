@@ -46,13 +46,16 @@ final class NativeDictation {
         var played = 0
         var finishing = false
         let source: String
+        let buffered: Bool
+        let started = ContinuousClock.now
         var peak = 0
 
-        init(route: Route, origin: NSRunningApplication, output: VoicePlayback, source: VoiceSource?) {
+        init(route: Route, origin: NSRunningApplication, output: VoicePlayback, source: VoiceSource?, buffered: Bool) {
             self.route = route
             self.origin = origin
             self.output = output
             self.source = source?.rawValue ?? "legacy"
+            self.buffered = buffered && source == .watch
         }
     }
 
@@ -75,7 +78,7 @@ final class NativeDictation {
         self.onDictationActivityChanged = onDictationActivityChanged
     }
 
-    func start(source: VoiceSource?, mode: DictationMode) async -> ControlReply {
+    func start(source: VoiceSource?, mode: DictationMode, bufferedWatch: Bool = false) async -> ControlReply {
         guard session == nil else { return .failure(.macVoiceBusy) }
         guard let front = workspace.frontmostApplication, let route = route(for: mode, front: front) else {
             return .failure(.macVoiceUnavailable)
@@ -86,7 +89,7 @@ final class NativeDictation {
         }
 
         dismissTask?.cancel()
-        let active = Session(route: route, origin: front, output: output, source: source)
+        let active = Session(route: route, origin: front, output: output, source: source, buffered: bufferedWatch)
         session = active
         if case .gemini = route, dismissGeminiCard(minimumHeight: 115) {
             try? await Task.sleep(for: .milliseconds(190))
@@ -97,17 +100,23 @@ final class NativeDictation {
             return .failure(.eventUnavailable)
         }
         guard session === active else { return .failure(.macVoiceInterrupted) }
-        logger.notice("mac voice started source=\(active.source, privacy: .public) route=\(route.logName, privacy: .public)")
+        logger.notice("mac voice started source=\(active.source, privacy: .public) route=\(route.logName, privacy: .public) buffered=\(active.buffered)")
         watchdog = Task { [weak self, weak active] in
-            for _ in 0..<180 {
+            while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled, let self, let active, self.session === active else { return }
-                if !active.finishing && active.lastAudio.duration(to: .now) > .seconds(8) {
-                    self.abort(active, reason: "audio_timeout")
+                if active.buffered && (self.workspace.frontmostApplication != active.origin ||
+                    VoicePlayback.defaultVirtualInput() != active.output.device) {
+                    self.abort(active, reason: "focus_or_input_changed")
+                    return
+                }
+                let idle = active.lastAudio.duration(to: .now)
+                if WatchVoiceTiming.expired(buffered: active.buffered, elapsed: active.started.duration(to: .now),
+                                            idle: idle, finishing: active.finishing) {
+                    self.abort(active, reason: idle > .seconds(8) ? "audio_timeout" : "session_timeout")
                     return
                 }
             }
-            if let self, let active, self.session === active { self.abort(active, reason: "session_timeout") }
         }
         return .macVoiceStarted(active.id)
     }
@@ -120,7 +129,7 @@ final class NativeDictation {
         // A Watch batch can catch up faster than real-time playback. Pace the sender
         // while keeping focus, session identity and the real playback deadline enforced.
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while active.scheduled - active.played > Int(MacVoiceAudio.sampleRate),
+        while !active.buffered, active.scheduled - active.played > Int(MacVoiceAudio.sampleRate),
               ContinuousClock.now < deadline, session === active {
             try? await Task.sleep(for: .milliseconds(20))
         }
@@ -132,7 +141,8 @@ final class NativeDictation {
             reason = "focus_changed"
         } else if VoicePlayback.defaultVirtualInput() != active.output.device {
             reason = "input_changed"
-        } else if active.scheduled - active.played + frames > Int(MacVoiceAudio.sampleRate * 3) {
+        } else if active.buffered ? active.scheduled + frames > WatchVoiceTiming.frameLimit :
+                    active.scheduled - active.played + frames > Int(MacVoiceAudio.sampleRate * 3) {
             reason = "playback_backlog"
         } else {
             reason = nil
@@ -149,6 +159,10 @@ final class NativeDictation {
         }
         if active.scheduled == 0 {
             logger.notice("mac voice first PCM source=\(active.source, privacy: .public) peak=\(packetPeak, privacy: .public)")
+        }
+        if active.buffered && active.lastAudio.duration(to: .now) > .seconds(3) {
+            let gap = active.lastAudio.duration(to: .now).components.seconds
+            logger.notice("watch audio resumed gap_seconds=\(gap) scheduled_frames=\(active.scheduled)")
         }
         active.peak = max(active.peak, packetPeak)
         active.scheduled += frames
@@ -179,7 +193,9 @@ final class NativeDictation {
             return .failure(.microphoneNoAudio)
         }
         active.finishing = true
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        let pending = active.scheduled - active.played
+        let playbackSeconds = active.buffered ? Double(pending) / MacVoiceAudio.sampleRate : 0
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4 + playbackSeconds))
         while active.played < active.scheduled, ContinuousClock.now < deadline, session === active {
             try? await Task.sleep(for: .milliseconds(20))
         }

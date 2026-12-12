@@ -67,6 +67,7 @@ enum ControlReply: Codable, Equatable, Sendable {
     case accepted
     case dictationTarget(UUID)
     case macVoiceStarted(UUID)
+    case bufferedWatchStarted(UUID)
     case appSelection(RemoteAppSelection)
     case appList([RemoteAppSelection])
     case failure(ControlFailure)
@@ -117,13 +118,15 @@ struct ControlRequest: Codable, Sendable {
     let id: UUID
     let command: ControlCommand
     let voiceSource: VoiceSource?
+    let bufferedWatch: Bool?
 
-    private enum CodingKeys: String, CodingKey { case version, id, command, voiceSource }
+    private enum CodingKeys: String, CodingKey { case version, id, command, voiceSource, bufferedWatch }
 
-    init(_ command: ControlCommand, voiceSource: VoiceSource? = nil) {
+    init(_ command: ControlCommand, voiceSource: VoiceSource? = nil, bufferedWatch: Bool = false) {
         id = UUID()
         self.command = command
         self.voiceSource = voiceSource
+        self.bufferedWatch = bufferedWatch ? true : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -134,6 +137,7 @@ struct ControlRequest: Codable, Sendable {
         id = try fields.decode(UUID.self, forKey: .id)
         command = try fields.decode(ControlCommand.self, forKey: .command)
         voiceSource = try fields.decodeIfPresent(VoiceSource.self, forKey: .voiceSource)
+        bufferedWatch = try fields.decodeIfPresent(Bool.self, forKey: .bufferedWatch)
     }
 }
 

@@ -120,13 +120,14 @@ final class ControlClientExchange {
         _ command: ControlCommand,
         invitation: ControlInvitation,
         endpoint: NWEndpoint? = nil,
-        voiceSource: VoiceSource? = nil
+        voiceSource: VoiceSource? = nil,
+        bufferedWatch: Bool = false
     ) {
         let destination = endpoint ?? .service(
             name: invitation.serviceName, type: ControlInvitation.serviceType, domain: "local.", interface: nil
         )
         connection = NWConnection(to: destination, using: ControlConnection.parameters(invitation))
-        request = ControlRequest(command, voiceSource: voiceSource)
+        request = ControlRequest(command, voiceSource: voiceSource, bufferedWatch: bufferedWatch)
     }
 
     func start(completion: @escaping (ControlReply) -> Void) {
@@ -167,7 +168,11 @@ final class ControlClientExchange {
         guard !closed, pendingRequest == nil else { completion(.failure(.unreachable)); return false }
         self.completion = completion
         pendingRequest = request.id
-        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
+        let timeout: Int
+        if self.request.bufferedWatch == true, case .endMacVoice = request.command {
+            timeout = WatchVoiceTiming.drainSeconds
+        } else { timeout = 5 }
+        queue.asyncAfter(deadline: .now() + .seconds(timeout)) { [weak self] in
             guard let self, self.pendingRequest == request.id else { return }
             self.finish(.failure(.unreachable), close: true)
         }

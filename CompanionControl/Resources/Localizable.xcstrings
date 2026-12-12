@@ -681,6 +681,26 @@
         }
       }
     },
+    "Recording on Watch": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手表正在录音"
+          }
+        }
+      }
+    },
+    "Finishing on Mac…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 正在处理…"
+          }
+        }
+      }
+    },
     "Scroll": {
       "localizations": {
         "zh-Hans": {

@@ -56,8 +56,8 @@ final class LiveDictation: ObservableObject {
         guard case .macVoiceStarted(let id) = start else { showFailure(start); return }
         if cancelReason == nil { phase = .listening }
         let maximumDuration = Task {
-            try? await Task.sleep(for: .seconds(90))
-            if !Task.isCancelled { cancel(.durationLimit) }
+            try? await Task.sleep(for: .seconds(WatchVoiceTiming.captureSeconds))
+            if !Task.isCancelled && listening { cancel(.durationLimit) }
         }
         defer { maximumDuration.cancel() }
         let firstAudioDeadline = Task {
@@ -76,7 +76,8 @@ final class LiveDictation: ObservableObject {
                 let reply = await send(.macVoiceAudio(id, data))
                 if reply != .accepted {
                     capture.stop()
-                    _ = await send(.endMacVoice(id, capture.report(reason: .linkFailure)))
+                    let report = capture.report(reason: .linkFailure)
+                    if reply != nil { _ = await send(.endMacVoice(id, report)) }
                     if cancelReason == nil { showFailure(reply) }
                     return
                 }
@@ -92,6 +93,12 @@ final class LiveDictation: ObservableObject {
     }
 
     private func showFailure(_ reply: ControlReply?) {
+        #if os(watchOS)
+        if reply == nil {
+            message = "Open SayAll Control on your paired iPhone and try again."
+            return
+        }
+        #endif
         if case .failure(let failure) = reply { message = failure.message }
         else { message = (reply == nil ? ControlFailure.unreachable : .invalidRequest).message }
     }

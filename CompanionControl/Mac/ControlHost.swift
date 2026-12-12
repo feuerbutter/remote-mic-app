@@ -94,6 +94,9 @@ final class ControlHost: ObservableObject {
     private let pairedKey = "companionReceivedAuthenticatedRequest"
     private var connections: [UUID: NWConnection] = [:]
     private var voiceStreams: [UUID: UUID] = [:]
+    // Only a negotiated Watch stream may reconnect after the phone suspends.
+    // The dictation watchdog, focus checks and listener shutdown still apply.
+    private var bufferedWatchID: UUID?
     private let actions: MacActions
     private let log = Logger(subsystem: "com.sayall.companion-control", category: "host")
 
@@ -201,6 +204,7 @@ final class ControlHost: ObservableObject {
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
         voiceStreams.removeAll()
+        bufferedWatchID = nil
         actions.reset()
         if state != .stopped { log.info("listener operation_id=\(self.operation) stopped") }
         invitation = nil
@@ -248,8 +252,13 @@ final class ControlHost: ObservableObject {
                     self.defaults.set(true, forKey: self.pairedKey)
                     self.log.notice("listener operation_id=\(self.operation) authenticated_request")
                 }
-                let reply = await self.actions.run(
-                    request.command, source: request.voiceSource, mode: self.dictationMode
+                let buffered = request.voiceSource == .watch && request.bufferedWatch == true
+                if buffered, request.command != .startMacVoice, let session = self.bufferedWatchID {
+                    self.voiceStreams[id] = session
+                    self.log.notice("watch transport resumed")
+                }
+                var reply = await self.actions.run(
+                    request.command, source: request.voiceSource, mode: self.dictationMode, bufferedWatch: buffered
                 )
                 guard self.connections[id] != nil else {
                     if case .macVoiceStarted(let session) = reply {
@@ -259,23 +268,31 @@ final class ControlHost: ObservableObject {
                 }
                 let outcome: String
                 if case .failure(let failure) = reply { outcome = failure.rawValue } else { outcome = "accepted" }
-                self.log.info("request=\(request.id.uuidString, privacy: .public) kind=\(request.command.logName, privacy: .public) result=\(outcome, privacy: .public)")
+                if request.command.logName != "mac_voice_audio" || reply != .accepted {
+                    self.log.info("kind=\(request.command.logName, privacy: .public) result=\(outcome, privacy: .public)")
+                }
                 if request.voiceSource != nil, case .macVoiceStarted(let session) = reply {
                     self.voiceStreams[id] = session
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 95) { [weak self] in
-                        self?.close(id)
-                    }
+                    self.bufferedWatchID = buffered ? session : nil
+                    if buffered { reply = .bufferedWatchStarted(session) }
+                }
+                if buffered || request.command == .startMacVoice {
+                    let limit = buffered ? WatchVoiceTiming.sessionSeconds + 5 : 95
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(limit)) { [weak self] in self?.close(id) }
                 }
                 let keepReading: Bool
                 switch (request.command, reply) {
-                case (.startMacVoice, .macVoiceStarted), (.macVoiceAudio, .accepted):
+                case (.startMacVoice, .macVoiceStarted), (.startMacVoice, .bufferedWatchStarted), (.macVoiceAudio, .accepted):
                     keepReading = self.voiceStreams[id] != nil
                 default:
                     keepReading = false
+                    if self.voiceStreams[id] == self.bufferedWatchID { self.bufferedWatchID = nil }
                 }
-                ControlConnection.send(reply, on: connection) { [weak self] sent in
+                let response = reply
+                ControlConnection.send(response, on: connection) { [weak self] sent in
                     Task { @MainActor in
                         guard let self, self.connections[id] != nil else { return }
+                        if !sent, case .bufferedWatchStarted = response { self.bufferedWatchID = nil }
                         if sent && keepReading {
                             self.receive(id, on: connection)
                         } else {
@@ -296,11 +313,19 @@ final class ControlHost: ObservableObject {
                 return false
             }
         }
+        if request.bufferedWatch == true {
+            guard request.voiceSource == .watch else { return false }
+            switch request.command {
+            case .startMacVoice: return true
+            case .macVoiceAudio(let id, _), .endMacVoice(let id, _): return bufferedWatchID == id
+            default: return false
+            }
+        }
         return request.voiceSource == nil || request.command == .startMacVoice
     }
 
     private func close(_ id: UUID) {
-        if let session = voiceStreams.removeValue(forKey: id) {
+        if let session = voiceStreams.removeValue(forKey: id), session != bufferedWatchID {
             actions.cancelVoice(session, reason: "stream_closed")
         }
         connections.removeValue(forKey: id)?.cancel()

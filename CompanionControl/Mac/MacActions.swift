@@ -61,7 +61,8 @@ final class MacActions {
         nativeDictation.cancel(id: session, reason: reason)
     }
 
-    func run(_ command: ControlCommand, source: VoiceSource?, mode: DictationMode) async -> ControlReply {
+    func run(_ command: ControlCommand, source: VoiceSource?, mode: DictationMode,
+             bufferedWatch: Bool = false) async -> ControlReply {
         switch command {
         case .ping:
             return .accepted
@@ -88,7 +89,7 @@ final class MacActions {
         case let .endMacVoice(id, report):
             return await nativeDictation.end(id: id, report: report)
         case .startMacVoice:
-            return await nativeDictation.start(source: source, mode: mode)
+            return await nativeDictation.start(source: source, mode: mode, bufferedWatch: bufferedWatch)
         case let .macVoiceAudio(id, data):
             return await nativeDictation.append(data, id: id)
         case let .finishMacVoice(id):

@@ -1,6 +1,7 @@
 import AVFoundation
 import Compression
 import Foundation
+import OSLog
 
 /// Only the wakeup is coalesced. Microphone samples stay in order until the sender takes them.
 final class VoicePacketBuffer {
@@ -162,4 +163,132 @@ struct WatchVoiceBatch: Codable {
     }
 
     private static func valid(_ size: Int) -> Bool { (2...maximumPCM).contains(size) && size.isMultiple(of: 2) }
+}
+
+// A new Watch asks for this reply on start. A plain macVoiceStarted reply means
+// the phone predates numbered messages, so the Watch must never retry audio.
+struct WatchVoiceReady: Codable {
+    let session: UUID
+    let buffered: Bool?
+}
+
+// The microphone stops at 90 s. A wrist-down interval may require transferring
+// and playing the remainder after Stop. None of these timers extends capture.
+enum WatchVoiceTiming {
+    static let captureSeconds = 90
+    static let deliverySeconds = 120
+    static let drainSeconds = captureSeconds + 10
+    static let sessionSeconds = deliverySeconds + drainSeconds
+    static let frameLimit = Int(MacVoiceAudio.sampleRate) * (captureSeconds + 2)
+
+    static func expired(buffered: Bool, elapsed: Duration, idle: Duration, finishing: Bool) -> Bool {
+        if buffered {
+            return elapsed >= .seconds(sessionSeconds) || (!finishing && idle >= .seconds(captureSeconds + 5))
+        }
+        return elapsed >= .seconds(captureSeconds) || (!finishing && idle > .seconds(8))
+    }
+}
+
+struct WatchVoiceDelivery: Codable, Sendable {
+    enum Payload: Codable, Sendable {
+        case audio(WatchVoiceBatch)
+        case end(UUID, VoiceCaptureReport)
+    }
+
+    let index: Int
+    let payload: Payload
+
+    var session: UUID {
+        switch payload {
+        case .audio(let batch): return batch.session
+        case .end(let id, _): return id
+        }
+    }
+
+    func encoded() throws -> Data {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let wire = try encoder.encode(self)
+        guard wire.count <= WatchVoiceBatch.maximumWire else { throw ControlFailure.invalidRequest }
+        return wire
+    }
+
+    // Only audio and its terminal report use this path. The same bytes are
+    // retried, never a second start, shortcut, text insertion or button press.
+    func transmit(
+        interval: Duration = .seconds(2),
+        retryUntil: ContinuousClock.Instant? = nil,
+        onWaiting: @escaping @Sendable () -> Void = {},
+        send: @escaping (Data, @escaping (Data?) -> Void) -> Void
+    ) async -> ControlReply? {
+        guard let wire = try? encoded() else { return .failure(.invalidRequest) }
+        let log = Logger(subsystem: "com.sayall.companion-control", category: "watch")
+        let (replies, sink) = AsyncStream<ControlReply>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let attempts = Task {
+            defer { sink.finish() }
+            var attempt = 0
+            while attempt < 3 || (retryUntil.map { .now < $0 } ?? false) {
+                guard !Task.isCancelled else { return }
+                attempt += 1
+                if attempt == 2 {
+                    onWaiting()
+                    log.notice("watch relay retry packet=\(index) attempt=\(attempt)")
+                }
+                send(wire) { bytes in
+                    guard let bytes else { return }
+                    sink.yield((try? JSONDecoder().decode(ControlReply.self, from: bytes)) ?? .failure(.invalidRequest))
+                }
+                do { try await Task.sleep(for: interval) } catch { return }
+            }
+        }
+        defer { attempts.cancel(); sink.finish() }
+        for await reply in replies { return reply }
+        log.error("watch relay no_reply packet=\(index)")
+        return nil
+    }
+}
+
+// The Watch waits for one reply at a time. Share an in-flight result or the
+// most recent acknowledgement, even when Stop has already closed the Mac stream.
+actor WatchVoiceInbox {
+    private var session: UUID?
+    private var next = 0
+    private var result: Task<ControlReply, Never>?
+    private var closed = false
+
+    func begin(_ id: UUID) {
+        session = id
+        next = 0
+        result = nil
+        closed = false
+    }
+
+    func receive(
+        _ delivery: WatchVoiceDelivery,
+        forward: @escaping @Sendable (ControlCommand) async -> ControlReply
+    ) async -> ControlReply {
+        guard session == delivery.session else { return .failure(.macVoiceInterrupted) }
+        if delivery.index == next - 1, let result { return await result.value }
+        guard delivery.index == next, !closed else { return .failure(.macVoiceInterrupted) }
+        if case .end = delivery.payload { closed = true }
+        next += 1
+        let previous = result
+        let task = Task<ControlReply, Never> {
+            if let previous, await previous.value != .accepted { return .failure(.macVoiceInterrupted) }
+            switch delivery.payload {
+            case .audio(let batch):
+                guard let pcm = batch.decodedPCM() else { return .failure(.invalidRequest) }
+                for offset in stride(from: 0, to: pcm.count, by: MacVoiceAudio.packetBytes) {
+                    let end = min(offset + MacVoiceAudio.packetBytes, pcm.count)
+                    let reply = await forward(.macVoiceAudio(batch.session, pcm.subdata(in: offset..<end)))
+                    if reply != .accepted { return reply }
+                }
+                return .accepted
+            case .end(let id, let report):
+                return await forward(.endMacVoice(id, report))
+            }
+        }
+        result = task
+        return await task.value
+    }
 }
