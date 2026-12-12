@@ -29,7 +29,11 @@ struct ShortcutCaptureMonitorTests {
         pending[0]()
         #expect(resolutionCount == 1)
         #expect(captured.map(\.keyCode) == [43])
-        #expect(captured.map(\.keyLabel) == [","])
+        // The same physical key can produce "," or "，" with the active
+        // input source. Preserve the exact AppKit label on the main thread.
+        let label = try #require(NSEvent(cgEvent: comma)?.charactersIgnoringModifiers)
+        #expect(!label.isEmpty)
+        #expect(captured.map(\.keyLabel) == [label.uppercased()])
     }
 
     @Test func eventTapListensForMainKeysAndModifierChanges() {
