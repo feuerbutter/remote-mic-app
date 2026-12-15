@@ -281,7 +281,7 @@ final class NativeDictation {
         switch mode {
         case .automatic:
             if front.bundleIdentifier == "com.openai.codex" { return .codex }
-            if let app = ForegroundAppDictation.available(in: front, syntheticEventMarker: syntheticEventMarker) {
+            if let app = ForegroundAppDictation.preferred(in: front, syntheticEventMarker: syntheticEventMarker) {
                 return .builtIn(app)
             }
             return geminiRunning ? .gemini : .system

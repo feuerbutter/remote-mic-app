@@ -3,14 +3,17 @@ import ApplicationServices
 
 /// Starts and stops the focused app's composer dictation without sending a message.
 public final class ForegroundAppDictation {
-    private static let claudeStart = [
+    static let claudeStart = [
+        "dictate",
         "press and hold to record", "click to record", "start recording", "start dictation",
     ]
     private static let claudeStop = ["stop dictation", "stop recording"]
 
+    private typealias ClaudeControl = (window: AXUIElement, button: AXUIElement, frame: CGRect)
+
     private enum Trigger {
         case antigravity
-        case claude(window: AXUIElement, button: AXUIElement, frame: CGRect)
+        case claude(ClaudeControl?)
     }
 
     private let app: NSRunningApplication
@@ -31,7 +34,9 @@ public final class ForegroundAppDictation {
         self.syntheticEventMarker = syntheticEventMarker
     }
 
-    public static func available(
+    /// A missing or ambiguous Claude control fails this hold locally. Returning
+    /// nil would let automatic routing send the audio to a global recognizer.
+    public static func preferred(
         in app: NSRunningApplication, syntheticEventMarker: Int64?
     ) -> ForegroundAppDictation? {
         let trigger: Trigger
@@ -39,8 +44,7 @@ public final class ForegroundAppDictation {
         case "com.google.antigravity":
             trigger = .antigravity
         case "com.anthropic.claudefordesktop":
-            guard let control = claudeControl(in: app) else { return nil }
-            trigger = .claude(window: control.window, button: control.button, frame: control.frame)
+            trigger = .claude(claudeControl(in: app))
         default:
             return nil
         }
@@ -56,8 +60,9 @@ public final class ForegroundAppDictation {
         switch trigger {
         case .antigravity:
             started = postAntigravityShortcut()
-        case .claude(_, let button, _):
-            started = Self.matches(button, labels: Self.claudeStart) && Self.press(button)
+        case .claude(let control):
+            guard let button = control?.button, Self.matches(button, labels: Self.claudeStart) else { return false }
+            started = Self.press(button)
         }
         return started
     }
@@ -68,7 +73,8 @@ public final class ForegroundAppDictation {
         switch trigger {
         case .antigravity:
             return postAntigravityShortcut()
-        case .claude(let window, let button, let originalFrame):
+        case .claude(let control):
+            guard let (window, button, originalFrame) = control else { return false }
             if Self.matches(button, labels: Self.claudeStop) { return Self.press(button) }
             // The renderer may replace the start button when recording begins.
             let nearby = Self.controls(in: window, labels: Self.claudeStop).filter {
@@ -95,24 +101,31 @@ public final class ForegroundAppDictation {
 
     private static func claudeControl(
         in app: NSRunningApplication
-    ) -> (window: AXUIElement, button: AXUIElement, frame: CGRect)? {
+    ) -> ClaudeControl? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.25)
         guard let window = element(root, kAXFocusedWindowAttribute) else { return nil }
         let candidates = controls(in: window, labels: claudeStart)
-        if candidates.count == 1, let only = candidates.first {
-            return (window, only.button, only.frame)
+        let focus = element(root, kAXFocusedUIElementAttribute)
+        let field = focus.flatMap { item -> CGRect? in
+            guard let role = attribute(item, kAXRoleAttribute) as? String,
+                  role == kAXTextAreaRole || role == kAXTextFieldRole else { return nil }
+            return frame(item)
         }
+        guard let index = claudeButtonIndex(frames: candidates.map { $0.frame }, field: field) else { return nil }
+        return (window, candidates[index].button, candidates[index].frame)
+    }
 
-        // Claude can expose two composers in one window. Use the one the user is editing.
-        guard let focus = element(root, kAXFocusedUIElementAttribute),
-              let field = frame(focus) else { return nil }
-        let inComposer = candidates.filter {
-            (field.minX...field.maxX).contains($0.frame.midX) &&
-            $0.frame.midY >= field.minY && $0.frame.midY < field.maxY + 100
+    static func claudeButtonIndex(frames: [CGRect], field: CGRect?) -> Int? {
+        // Even a single idle button can belong to the other pane while the
+        // focused composer is finishing its previous dictation.
+        guard let field else { return frames.count == 1 ? 0 : nil }
+        let matches = frames.indices.filter { index in
+            let button = frames[index]
+            return (field.minX...field.maxX).contains(button.midX) &&
+                button.midY >= field.minY && button.midY < field.maxY + 100
         }
-        guard inComposer.count == 1, let control = inComposer.first else { return nil }
-        return (window, control.button, control.frame)
+        return matches.count == 1 ? matches.first : nil
     }
 
     private static func controls(

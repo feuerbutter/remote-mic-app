@@ -12405,7 +12405,7 @@ final class BridgeAppModel: NSObject, ObservableObject, XiaomiBluetoothBridgeDel
 //
 // 1. Codex (`com.openai.codex`) frontmost -> `⌘⇧D` (`composer.toggleDictation`).
 // 2. Other apps (`WeChat`, `Gemini`, `Antigravity`, `Claude`, etc.):
-//    - Built-in Antigravity or Claude composer dictation when available.
+//    - Built-in Antigravity or Claude dictation. An unavailable Claude control fails this hold.
 //    - Per-app override via `voicePerAppShortcuts` UserDefaults if configured.
 //    - Codex OS-Global Dictation (`⌃⇧D`) if `/tmp/codex-global-dictation-window.lock` exists
 //      (or `voiceGlobalEngine == "codex"`).
@@ -12471,7 +12471,7 @@ extension BridgeAppModel {
                 return action == .stop || sent
             }
         }
-        if let app, let dictation = ForegroundAppDictation.available(
+        if let app, let dictation = ForegroundAppDictation.preferred(
             in: app, syntheticEventMarker: KeyboardInjector.syntheticEventMarker
         ) {
             return { action in

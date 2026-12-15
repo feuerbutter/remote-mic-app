@@ -77,5 +77,6 @@ Mac 统一日志筛选 subsystem `com.sayall.companion-control`。`host` 记录�
 
 - 从 SayAll 菜单打开 **Phone & Watch Remote**。在真机 iPhone 中重新扫码，确认可用遥控，再在 Watch 中验证按键和表冠。
 - 在 Mac 的 com.sayall.companion-control 日志中分别核对 iPhone 和 Watch 的来源、首包电平、排空和中断原因。保持 iPhone 锁屏，验证 Watch 连续两段语音都能保留首尾文字。
+- 在 Claude 项目双栏分别点入空白编辑框，按住小米语音键说测试短语。核对当前栏 Dictate 变为 Stop dictation，另一栏不变。松开后确认原栏出现完整可编辑文字，未发送消息且未启动 Gemini。另一栏仍可听写时，在当前栏 Finishing dictation… 期间再次启动，确认不会误触另一栏或全局引擎。等 Dictate 恢复后再试。日志应显示 `route=claude_in_app`，仅有播放完成不能证明文字已插入。
 - 在 Codex、Antigravity 与 Claude 当前编辑框内测试自动路由，分别检查 Xiaomi 点按、长按以及手机和手表的开始、停止、尾句和最终可编辑草稿。Claude 同一窗口有两个编辑框时，分别验证只启动当前编辑框中的听写。另在 TextEdit 中验证 Gemini Speak to Window 或 macOS 听写。
 - 从上次实体遥控录音结束计时，在 Mac 的 600 秒空闲释放期限前开始 Watch 或 iPhone 听写并跨过该期限。检查整段音频期间默认输入保持 SayAll、结束后正常排空，并确认下一次空闲释放仍可执行。
